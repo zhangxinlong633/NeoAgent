@@ -335,6 +335,7 @@ void config_init(agent_config_t *c) {
   c->tools.http_fetch_enabled = 0;
   c->tools.http_fetch_max_bytes = 262144;
   c->tools.shell_enabled = 0;
+  c->tools.universal = 1;
   c->dag_runtime.on_tool_fail_llm = 0;
   c->dag_runtime.on_tool_fail_max_calls = 1;
   c->dag_runtime.approve = 0;
@@ -809,6 +810,8 @@ static int fill_tools(agent_config_t *c, yyjson_val *obj) {
   if (yyjson_is_int(v) || yyjson_is_uint(v)) c->tools.http_fetch_max_bytes = (int)yyjson_get_sint(v);
   v = yyjson_obj_get(obj, "shell_enabled");
   if (v && yy_bool(v, &b) == 0) c->tools.shell_enabled = b;
+  v = yyjson_obj_get(obj, "universal");
+  if (v && yy_bool(v, &b) == 0) c->tools.universal = b;
   cfg_set_str(&c->tools.directory, obj, "directory");
 
   cmds = yyjson_obj_get(obj, "commands");

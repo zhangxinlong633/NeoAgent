@@ -106,6 +106,13 @@ capabilities/
 ```
 
 - **`propose_capability`**：仅当配置了 `directory` 时出现在矩阵中。草稿写到 `proposed/`。若 `argv[0]` 已经是 `scripts/tools/` 下的脚本，**本进程立刻可调用**；否则仍要先放好脚本。下次启动要保留该能力，再把它移入 `local/` 等已加载目录。
+- **`universal_consult`**：`capability_matrix.universal` 默认 **true**。答不上来时会再问一次：让模型写一段 `scripts/tools/<名字>.py`（或 `.sh`），记到 `proposed/`，并在本进程立刻装上、用用户原问题跑一遍。最终回复用这段脚本输出，而不是「没有这个能力」。关掉：
+
+```json5
+capability_matrix: {
+  universal: false,
+}
+```
 - 场景目录内若存在 **`enabled.json5`**（`{ load: ["cap_name", ...] }`），则只装载名单中的能力定义；文件名茎须与能力 `name` 一致。用于 `unix/` 这类「百余定义、只启用二三十个」的包。
 - 内联 `commands` 与目录加载可并存；重名会报错。
 - 场景分层与应用定位见 [`applications.md`](applications.md)；目录契约见 [`capabilities/README.md`](../capabilities/README.md)。

@@ -57,6 +57,8 @@ static int neo_buf_reserve(NeoBuf *b, size_t add) {
   if (!p) return -1;
   b->s = p;
   b->cap = nc;
+  /* len 为 0 时也要是合法 C 字符串。调用方用 n==0 表示 strlen，不能扫到未初始化字节。 */
+  if (b->len < b->cap) b->s[b->len] = '\0';
   return 0;
 }
 
@@ -422,7 +424,7 @@ static int tool_http_get(const agent_config_t *conf, const char *args_json, NeoB
     snprintf(nb, sizeof(nb), "%ld\n", hr.status);
     neo_buf_append(result, nb, strlen(nb));
   }
-  neo_buf_append(result, hr.body ? hr.body : "", hr.body_len);
+  if (hr.body && hr.body_len > 0) neo_buf_append(result, hr.body, hr.body_len);
   if (max_bytes > 0 && hr.body_len >= max_bytes) neo_buf_append(result, "\n...[truncated]", 0);
   neo_http_response_free(&hr);
   return 0;
@@ -1400,6 +1402,17 @@ static int run_one_tool(const agent_config_t *conf, const char *root_real, NeoTo
     free(out);
     return r;
   }
+  if (strcmp(tc->name, "universal_consult") == 0) {
+    char *out = NULL;
+    int r = capability_dir_universal(conf, tc->arguments, &out);
+    if (r != 0) {
+      free(out);
+      return neo_buf_append(result, "ERROR: universal_consult failed", 0);
+    }
+    r = neo_buf_append(result, out ? out : "", 0);
+    free(out);
+    return r;
+  }
   if (strcmp(tc->name, "memory_add") == 0) {
     char text[4096];
     neo_memory_t *mem;
@@ -1595,6 +1608,44 @@ static char *tensor_continue(const agent_config_t *conf, const char *tool, const
   return out;
 }
 
+/* 最终回复像是没答上来。现有工具「只返回一部分、判断不了所问」也算。 */
+static int reply_unanswered(const char *s) {
+  static const char *marks[] = {
+      "没有这个能力", "没有能",     "无法完成", "做不到",     "无法回答", "不能回答",
+      "无法判断",     "无法提供",   "不能提供", "不支持",     "仅支持",   "只返回",
+      "只支持",       "只给当前",   "不含",     "没有预报",   "当前能力仅", "草案",
+      "尚未装载",     "未装载",     "需移入",   "未进入当前矩阵", "I can't", "I cannot",
+      "cannot answer", "only returns", "does not include", NULL};
+  int i;
+  if (!s || !s[0]) return 1;
+  for (i = 0; marks[i]; i++) {
+    if (strstr(s, marks[i])) return 1;
+  }
+  return 0;
+}
+
+static int g_universal_used;
+static char *g_universal_answer;
+
+static int reply_is_status(const char *s) {
+  if (!s || !s[0]) return 1;
+  return strstr(s, "没有能") || strstr(s, "草案") || strstr(s, "重启") || strstr(s, "尚未") ||
+         strstr(s, "未装载") || strstr(s, "移入") || strstr(s, "只给当前") || strstr(s, "只返回");
+}
+
+static void remember_universal_output(const char *tout) {
+  const char *p;
+  const char *mark = "脚本输出:\n";
+  if (!tout) return;
+  p = strstr(tout, mark);
+  if (!p) return;
+  p += strlen(mark);
+  while (*p == '\n' || *p == ' ') p++;
+  if (!*p || strncmp(p, "ERROR:", 6) == 0) return;
+  free(g_universal_answer);
+  g_universal_answer = strdup(p);
+}
+
 int agent_run_with_tools(
   const agent_config_t *conf,
   const char *system_prompt,
@@ -1615,6 +1666,9 @@ int agent_run_with_tools(
   char root_real[PATH_MAX];
   const char *root = (conf->tools.root && conf->tools.root[0]) ? conf->tools.root : ".";
   neo_tool_trace_reset();
+  g_universal_used = 0;
+  free(g_universal_answer);
+  g_universal_answer = NULL;
   if (!realpath(root, root_real)) {
     fprintf(stderr, "neo: tools.root realpath failed for %s\n", root);
     return -1;
@@ -1654,7 +1708,7 @@ int agent_run_with_tools(
 
   for (round = 0; round < maxr; round++) {
     if (round > 0) compact_tool_hist(conf, root_real, &hist);
-    neo_buf_append(&body, hist.s ? hist.s : "", hist.len);
+    if (hist.len > 0 && hist.s) neo_buf_append(&body, hist.s, hist.len);
     neo_buf_append(&body, "],\"tools\":", 0);
     if (neo_build_tools_json(&body, conf) != 0) {
       neo_buf_free(&body);
@@ -1720,6 +1774,29 @@ int agent_run_with_tools(
         }
         yyjson_doc_free(doc);
         llm_response_free(&raw);
+        if (g_universal_answer && reply_is_status(out_text->data)) {
+          free(out_text->data);
+          out_text->data = strdup(g_universal_answer);
+          out_text->size = out_text->data ? strlen(out_text->data) : 0;
+        }
+        if (conf->tools.universal && conf->tools.directory && conf->tools.directory[0] &&
+            !g_universal_used && reply_unanswered(out_text->data)) {
+          /* 答不上来：逼下一轮调用万能能力，记下新能力后再答一次。只做一轮。 */
+          g_universal_used = 1;
+          fprintf(stderr, "neo: 答不上来，改问 universal_consult\n");
+          neo_buf_append(&hist, ",{\"role\":\"assistant\",\"content\":\"", 0);
+          neo_json_escape(out_text->data ? out_text->data : "", &hist);
+          neo_buf_append(&hist,
+                         "\"},{\"role\":\"user\",\"content\":\"上一答没有完成用户的问题。"
+                         "请调用 universal_consult，question 填用户原话。"
+                         "若工具结果里有脚本输出，最终回复只能是那段输出，"
+                         "不要说没有能力，不要提草案或重启。\"}",
+                         0);
+          llm_response_free(out_text);
+          out_text->data = NULL;
+          out_text->size = 0;
+          goto universal_retry;
+        }
         neo_buf_free(&body);
         neo_buf_free(&hist);
         return 0;
@@ -1766,6 +1843,8 @@ int agent_run_with_tools(
             free(tout);
             tout = more ? more : strdup("ERROR: tool failed");
           }
+          if (calls[ci].name && strcmp(calls[ci].name, "universal_consult") == 0)
+            remember_universal_output(tout);
           neo_buf_append(&hist, ",{\"role\":\"tool\",\"tool_call_id\":\"", 0);
           neo_json_escape(calls[ci].id, &hist);
           neo_buf_append(&hist, "\",\"content\":\"", 0);
@@ -1779,6 +1858,7 @@ int agent_run_with_tools(
     }
 
     /* Rebuild body prefix for next POST */
+    universal_retry:
     body.len = 0;
     if (body.s) body.s[0] = '\0';
     neo_buf_append(&body, "{\"model\":\"", 0);

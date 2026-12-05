@@ -1,6 +1,6 @@
 # capabilities/proposed/
 
-存放由内建能力 `propose_capability` 写出的**能力草稿**（仅落盘、当轮不热加载）。
+存放由内建能力 `propose_capability` 和 `universal_consult` 写出的**能力草稿**。`argv[0]` 已是 `scripts/tools/` 下的脚本时，当前进程会立刻装上；否则只落盘，下次启动前移入已加载目录。
 
 ## 行为约定
 

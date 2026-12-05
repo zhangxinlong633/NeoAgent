@@ -43,6 +43,9 @@ $(OBJDIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# 配置结构体一变，所有包含 config.h 的目标都要重编，避免字段错位段错误。
+$(filter-out $(OBJDIR)/vendor/%,$(OBJ)): src/core/config.h
+
 # Third-party amalgamations: silence noisy pedantic warnings.
 $(OBJDIR)/vendor/yyjson.o: src/vendor/yyjson.c
 	@mkdir -p $(dir $@)

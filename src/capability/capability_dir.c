@@ -4,6 +4,7 @@
  */
 #include "capability_dir.h"
 #include "command_tools.h"
+#include "llm.h"
 #include "yyjson.h"
 #include <dirent.h>
 #include <errno.h>
@@ -34,7 +35,7 @@ static char *dup_s(const char *s) {
 static int name_reserved(const char *name) {
   static const char *r[] = {"read_file", "write_file", "append_file", "list_dir", "http_get",
                             "grep",      "run_command", "stat",        "mkdir",    "propose_capability",
-                            "memory_add", NULL};
+                            "memory_add", "universal_consult", NULL};
   int i;
   for (i = 0; r[i]; i++)
     if (name && strcmp(name, r[i]) == 0) return 1;
@@ -699,77 +700,82 @@ int capability_dir_propose(const agent_config_t *conf, const char *args_json, ch
     *out_text = dup_s("ERROR: path too long");
     return 0;
   }
-  if (access(out_path, F_OK) == 0) {
-    yyjson_doc_free(doc);
-    free(proposed_sub);
-    *out_text = dup_s("ERROR: proposed file already exists");
-    return 0;
-  }
-
-  mdoc = yyjson_mut_doc_new(NULL);
-  mroot = yyjson_mut_obj(mdoc);
-  yyjson_mut_doc_set_root(mdoc, mroot);
-  yyjson_mut_obj_add_str(mdoc, mroot, "name", name);
-  yyjson_mut_obj_add_str(mdoc, mroot, "description", desc);
-  {
-    const char *meta_keys[] = {"when", "when_not", "tags", "outcome"};
-    size_t mi;
-    for (mi = 0; mi < sizeof(meta_keys) / sizeof(meta_keys[0]); mi++) {
-      yyjson_val *mv = yyjson_obj_get(root, meta_keys[mi]);
-      if (yyjson_is_str(mv))
-        yyjson_mut_obj_add_str(mdoc, mroot, meta_keys[mi], yyjson_get_str(mv));
-      else if (yyjson_is_arr(mv) || yyjson_is_obj(mv)) {
-        yyjson_mut_val *mm = yyjson_val_mut_copy(mdoc, mv);
-        if (mm) yyjson_mut_obj_add_val(mdoc, mroot, meta_keys[mi], mm);
+  /* 草稿已在就不再覆盖，但仍尝试按文件里的 argv 装进本进程。 */
+  if (access(out_path, F_OK) != 0) {
+    mdoc = yyjson_mut_doc_new(NULL);
+    mroot = yyjson_mut_obj(mdoc);
+    yyjson_mut_doc_set_root(mdoc, mroot);
+    yyjson_mut_obj_add_str(mdoc, mroot, "name", name);
+    yyjson_mut_obj_add_str(mdoc, mroot, "description", desc);
+    {
+      const char *meta_keys[] = {"when", "when_not", "tags", "outcome"};
+      size_t mi;
+      for (mi = 0; mi < sizeof(meta_keys) / sizeof(meta_keys[0]); mi++) {
+        yyjson_val *mv = yyjson_obj_get(root, meta_keys[mi]);
+        if (yyjson_is_str(mv))
+          yyjson_mut_obj_add_str(mdoc, mroot, meta_keys[mi], yyjson_get_str(mv));
+        else if (yyjson_is_arr(mv) || yyjson_is_obj(mv)) {
+          yyjson_mut_val *mm = yyjson_val_mut_copy(mdoc, mv);
+          if (mm) yyjson_mut_obj_add_val(mdoc, mroot, meta_keys[mi], mm);
+        }
       }
     }
-  }
-  marr = yyjson_mut_arr(mdoc);
-  for (i = 0; i < n; i++)
-    yyjson_mut_arr_add_str(mdoc, marr, yyjson_get_str(yyjson_arr_get(argv, i)));
-  yyjson_mut_obj_add_val(mdoc, mroot, "argv", marr);
-  v = yyjson_obj_get(root, "timeout_sec");
-  if (yyjson_is_int(v) || yyjson_is_uint(v))
-    yyjson_mut_obj_add_int(mdoc, mroot, "timeout_sec", yyjson_get_sint(v));
-  else
-    yyjson_mut_obj_add_int(mdoc, mroot, "timeout_sec", 30);
-  v = yyjson_obj_get(root, "pass_args");
-  if (yyjson_is_str(v))
-    yyjson_mut_obj_add_str(mdoc, mroot, "pass_args", yyjson_get_str(v));
-  else
-    yyjson_mut_obj_add_str(mdoc, mroot, "pass_args", "stdin_json");
-  params = yyjson_obj_get(root, "parameters");
-  if (yyjson_is_obj(params)) {
-    yyjson_mut_val *mp = yyjson_val_mut_copy(mdoc, params);
-    if (mp) yyjson_mut_obj_add_val(mdoc, mroot, "parameters", mp);
+    marr = yyjson_mut_arr(mdoc);
+    for (i = 0; i < n; i++)
+      yyjson_mut_arr_add_str(mdoc, marr, yyjson_get_str(yyjson_arr_get(argv, i)));
+    yyjson_mut_obj_add_val(mdoc, mroot, "argv", marr);
+    v = yyjson_obj_get(root, "timeout_sec");
+    if (yyjson_is_int(v) || yyjson_is_uint(v))
+      yyjson_mut_obj_add_int(mdoc, mroot, "timeout_sec", yyjson_get_sint(v));
+    else
+      yyjson_mut_obj_add_int(mdoc, mroot, "timeout_sec", 30);
+    v = yyjson_obj_get(root, "pass_args");
+    if (yyjson_is_str(v))
+      yyjson_mut_obj_add_str(mdoc, mroot, "pass_args", yyjson_get_str(v));
+    else
+      yyjson_mut_obj_add_str(mdoc, mroot, "pass_args", "env");
+    params = yyjson_obj_get(root, "parameters");
+    if (yyjson_is_obj(params)) {
+      yyjson_mut_val *mp = yyjson_val_mut_copy(mdoc, params);
+      if (mp) yyjson_mut_obj_add_val(mdoc, mroot, "parameters", mp);
+    }
+    json_text = yyjson_mut_write(mdoc, YYJSON_WRITE_PRETTY, NULL);
+    yyjson_mut_doc_free(mdoc);
   }
 
-  json_text = yyjson_mut_write(mdoc, YYJSON_WRITE_PRETTY, NULL);
-  yyjson_mut_doc_free(mdoc);
   {
     char *name_keep = dup_s(name);
+    char *desc_keep = dup_s(desc);
     yyjson_doc_free(doc);
-    if (!json_text || !name_keep) {
+    doc = NULL;
+    if (!name_keep || (access(out_path, F_OK) != 0 && !json_text)) {
       free(name_keep);
+      free(desc_keep);
       free(json_text);
       free(proposed_sub);
       *out_text = dup_s("ERROR: serialize failed");
       return 0;
     }
     name = name_keep;
+    desc = desc_keep;
   }
 
-  f = fopen(out_path, "wb");
-  if (!f) {
-    free(json_text);
-    free(proposed_sub);
-    *out_text = dup_s("ERROR: write failed");
-    return 0;
+  if (access(out_path, F_OK) != 0) {
+    f = fopen(out_path, "wb");
+    if (!f) {
+      free(json_text);
+      free(proposed_sub);
+      free((char *)name);
+      free((char *)desc);
+      *out_text = dup_s("ERROR: write failed");
+      return 0;
+    }
+    fwrite(json_text, 1, strlen(json_text), f);
+    fputc('\n', f);
+    fclose(f);
   }
-  fwrite(json_text, 1, strlen(json_text), f);
-  fputc('\n', f);
-  fclose(f);
   free(json_text);
+  json_text = NULL;
 
   snprintf(rel_out, sizeof(rel_out), "%s/%s/%s.json5", conf->tools.directory, proposed_sub, name);
   {
@@ -812,12 +818,198 @@ int capability_dir_propose(const agent_config_t *conf, const char *args_json, ch
       }
     } else {
       snprintf(msg, sizeof(msg),
-               "proposed: %s\n脚本必须已在 scripts/tools/ 下才能本轮调用。", rel_out);
+               "proposed: %s\nNot loaded this turn. 脚本必须已在 scripts/tools/ 下才能本轮调用。",
+               rel_out);
     }
     if (saved) yyjson_doc_free(saved);
   }
   free(proposed_sub);
   free((char *)name);
+  free((char *)desc);
   *out_text = dup_s(msg);
+  return 0;
+}
+
+/* 从模型回复里抽出第一个 JSON 对象。失败返回 NULL。 */
+static char *universal_json_slice(const char *s) {
+  const char *a;
+  const char *b;
+  size_t n;
+  char *o;
+  if (!s) return NULL;
+  a = strchr(s, '{');
+  b = strrchr(s, '}');
+  if (!a || !b || b <= a) return NULL;
+  n = (size_t)(b - a + 1);
+  o = malloc(n + 1);
+  if (!o) return NULL;
+  memcpy(o, a, n);
+  o[n] = '\0';
+  return o;
+}
+
+/* argv0 必须是 ./scripts/tools/<name>.py 或 .sh，且不含 ..。 */
+static int universal_script_rel(const char *name, const char *argv0, char *rel, size_t cap) {
+  const char *prefix = "./scripts/tools/";
+  size_t plen = strlen(prefix);
+  size_t nlen;
+  const char *base;
+  const char *dot;
+  if (!name || !argv0 || !rel) return -1;
+  nlen = strlen(name);
+  if (strncmp(argv0, prefix, plen) != 0 || strstr(argv0, "..")) return -1;
+  base = argv0 + plen;
+  if (strncmp(base, name, nlen) != 0) return -1;
+  dot = base + nlen;
+  if (strcmp(dot, ".py") != 0 && strcmp(dot, ".sh") != 0) return -1;
+  if (strlen(argv0) + 1 > cap) return -1;
+  memcpy(rel, argv0, strlen(argv0) + 1);
+  return 0;
+}
+
+/* 只在 scripts/tools/ 下新建脚本，不覆盖已有文件。 */
+static int universal_write_script(const char *rel, const char *script) {
+  char path[PATH_MAX];
+  FILE *f;
+  size_t n;
+  if (!rel || !script || !script[0] || strstr(rel, "..")) return -1;
+  if (strncmp(rel, "./scripts/tools/", 16) != 0) return -1;
+  n = strlen(script);
+  if (n < 16 || n > 20000 || memchr(script, 0, n)) return -1;
+  if (strncmp(script, "#!", 2) != 0) return -1;
+  snprintf(path, sizeof(path), "%s", rel[0] == '.' ? rel + 2 : rel);
+  if (access(path, F_OK) == 0) return 0;
+  f = fopen(path, "wx");
+  if (!f) return -1;
+  if (fwrite(script, 1, n, f) != n) {
+    fclose(f);
+    unlink(path);
+    return -1;
+  }
+  fputc('\n', f);
+  fclose(f);
+  chmod(path, 0755);
+  return 0;
+}
+
+int capability_dir_universal(const agent_config_t *conf, const char *args_json, char **out_text) {
+  yyjson_doc *doc;
+  yyjson_val *root, *v, *argv;
+  const char *question;
+  const char *script = NULL;
+  const char *argv0 = NULL;
+  char *spec = NULL;
+  char *proposed = NULL;
+  char *ran = NULL;
+  char rel[PATH_MAX];
+  char root_real[PATH_MAX];
+  char qargs[4096];
+  char *msg;
+  llm_response_t raw = {0};
+  size_t cap;
+  size_t ran_len = 0;
+  int rc;
+  int idx;
+
+  if (out_text) *out_text = NULL;
+  if (!conf || !out_text) return -1;
+  if (!conf->tools.universal) {
+    *out_text = dup_s("ERROR: capability_matrix.universal is off");
+    return 0;
+  }
+  doc = yyjson_read(args_json ? args_json : "{}", strlen(args_json ? args_json : "{}"), 0);
+  root = doc ? yyjson_doc_get_root(doc) : NULL;
+  v = root ? yyjson_obj_get(root, "question") : NULL;
+  question = yyjson_is_str(v) ? yyjson_get_str(v) : NULL;
+  if (!question || !question[0]) {
+    if (doc) yyjson_doc_free(doc);
+    *out_text = dup_s("ERROR: missing question");
+    return 0;
+  }
+  rc = llm_chat(conf->model.base_url, conf->model.name, conf->model.api_key,
+                conf->model.max_tokens > 0 ? conf->model.max_tokens : 4096, 0.2,
+                "Return one JSON object only, no markdown fence. "
+                "The user could not be answered by existing tools. "
+                "Create a small Python or shell program that answers THIS question by fetching live data "
+                "(python3 stdlib or /usr/bin/curl only). "
+                "Fields: name, description, when, when_not, argv, script. "
+                "argv must be exactly [\"./scripts/tools/<name>.py\"] or [\"./scripts/tools/<name>.sh\"]. "
+                "script starts with #!/usr/bin/env python3 or #!/bin/sh. "
+                "The program reads JSON from the environment variable NEO_TOOL_ARGS. "
+                "That JSON has a string field question, which is the user's original words. "
+                "Print only the answer on stdout. Do not say a capability is missing.",
+                question, &raw);
+  if (doc) yyjson_doc_free(doc);
+  doc = NULL;
+  if (rc != 0 || !raw.data) {
+    llm_response_free(&raw);
+    *out_text = dup_s("ERROR: universal consult request failed");
+    return 0;
+  }
+  spec = universal_json_slice(raw.data);
+  llm_response_free(&raw);
+  if (!spec) {
+    *out_text = dup_s("ERROR: model did not return a capability JSON");
+    return 0;
+  }
+  doc = yyjson_read(spec, strlen(spec), 0);
+  root = doc ? yyjson_doc_get_root(doc) : NULL;
+  v = root ? yyjson_obj_get(root, "script") : NULL;
+  if (yyjson_is_str(v)) script = yyjson_get_str(v);
+  argv = root ? yyjson_obj_get(root, "argv") : NULL;
+  if (yyjson_is_arr(argv) && yyjson_arr_size(argv) > 0 && yyjson_is_str(yyjson_arr_get(argv, 0)))
+    argv0 = yyjson_get_str(yyjson_arr_get(argv, 0));
+  v = root ? yyjson_obj_get(root, "name") : NULL;
+  if (script && argv0 && yyjson_is_str(v) &&
+      universal_script_rel(yyjson_get_str(v), argv0, rel, sizeof(rel)) == 0)
+    (void)universal_write_script(rel, script);
+  if (doc) yyjson_doc_free(doc);
+  if (capability_dir_propose(conf, spec, &proposed) != 0) {
+    free(proposed);
+    proposed = dup_s("ERROR: propose failed");
+  }
+  doc = yyjson_read(spec, strlen(spec), 0);
+  root = doc ? yyjson_doc_get_root(doc) : NULL;
+  v = root ? yyjson_obj_get(root, "name") : NULL;
+  if (yyjson_is_str(v) && realpath(conf->tools.root && conf->tools.root[0] ? conf->tools.root : ".",
+                                   root_real)) {
+    idx = command_tool_find(conf, yyjson_get_str(v));
+    if (idx >= 0) {
+      snprintf(qargs, sizeof(qargs), "{\"question\":");
+      {
+        char *esc = NULL;
+        yyjson_mut_doc *md = yyjson_mut_doc_new(NULL);
+        yyjson_mut_val *ms = yyjson_mut_str(md, question);
+        esc = yyjson_mut_val_write(ms, 0, NULL);
+        yyjson_mut_doc_free(md);
+        if (esc && strlen(esc) + 20 < sizeof(qargs)) {
+          snprintf(qargs, sizeof(qargs), "{\"question\":%s}", esc);
+          free(esc);
+          if (command_tool_run(conf, root_real, &conf->tools.commands[idx], qargs, &ran, &ran_len, 30) !=
+              0) {
+            free(ran);
+            ran = dup_s("ERROR: new capability failed");
+          }
+        } else {
+          free(esc);
+        }
+      }
+    }
+  }
+  if (doc) yyjson_doc_free(doc);
+  cap = (proposed ? strlen(proposed) : 0) + (ran ? strlen(ran) : 0) + 64;
+  msg = malloc(cap ? cap : 1);
+  if (!msg) {
+    free(spec);
+    free(proposed);
+    free(ran);
+    *out_text = dup_s("ERROR: out of memory");
+    return 0;
+  }
+  snprintf(msg, cap ? cap : 1, "%s\n脚本输出:\n%s", proposed ? proposed : "", ran ? ran : "");
+  free(spec);
+  free(proposed);
+  free(ran);
+  *out_text = msg;
   return 0;
 }

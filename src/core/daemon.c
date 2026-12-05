@@ -893,6 +893,12 @@ static void shell_print_commands(const agent_config_t *conf, int col) {
     if (col) fprintf(stderr, "%s%-22s%s  %snetwork%s\n", D_WHITE, "http_get", D_RESET, D_CYAN, D_RESET);
     else fprintf(stderr, "%-22s  network\n", "http_get");
   }
+  if (conf->tools.universal && conf->tools.directory && conf->tools.directory[0]) {
+    if (col)
+      fprintf(stderr, "%s%-22s%s  %swrite%s\n", D_MAGENTA, "universal_consult", D_RESET, D_YELLOW, D_RESET);
+    else
+      fprintf(stderr, "%-22s  write\n", "universal_consult");
+  }
   if (conf->tools.shell_enabled) {
     if (col) fprintf(stderr, "%s%-22s%s  %sexec%s\n", D_WHITE, "run_command", D_RESET, D_MAGENTA, D_RESET);
     else fprintf(stderr, "%-22s  exec\n", "run_command");

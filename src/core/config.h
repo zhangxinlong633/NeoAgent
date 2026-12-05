@@ -98,6 +98,7 @@ typedef struct {
   char *http_allow_hosts;   /* 逗号分隔主机名白名单 */
   int http_fetch_max_bytes; /* 响应体上限 */
   int shell_enabled;        /* 0：不注册 run_command */
+  int universal;            /* 1：答不上来时问模型要一条新能力并再问一次。0 关闭 */
   char *directory;          /* 可选：能力文件包目录（一文件一能力） */
   tool_command_t *commands;
   int command_count;

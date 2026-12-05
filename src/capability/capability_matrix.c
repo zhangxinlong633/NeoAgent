@@ -59,6 +59,10 @@ static const char *PARAMS_PROPOSE =
     "\"timeout_sec\":{\"type\":\"integer\"},"
     "\"pass_args\":{\"type\":\"string\"}},"
     "\"required\":[\"name\",\"description\",\"argv\"]}";
+static const char *PARAMS_UNIVERSAL =
+    "{\"type\":\"object\",\"properties\":{"
+    "\"question\":{\"type\":\"string\",\"description\":\"The user question Neo could not answer\"}},"
+    "\"required\":[\"question\"]}";
 static const char *PARAMS_MEMORY_ADD =
     "{\"type\":\"object\",\"properties\":{"
     "\"text\":{\"type\":\"string\",\"description\":\"Fact or preference to remember\"}},"
@@ -254,6 +258,16 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
                 "Do not use for one-off shell; drafts are not hot-loaded.", "meta,propose",
                 "Path of proposed JSON5 + reminder to move+restart.") != 0)
       return -1;
+    if (conf->tools.universal) {
+      if (add_row(m, "universal_consult", CAP_SRC_BUILTIN,
+                  "When the matrix cannot answer, ask the model for one new capability, "
+                  "record it under proposed/, and return a direct answer so the same question can be asked again.",
+                  PARAMS_UNIVERSAL, CAP_EFFECT_WRITE, CAP_BUILTIN_NONE, NULL,
+                  "The user question is unanswered and no existing cell fits.",
+                  "Do not use when an existing capability already answers, or when capability_matrix.universal is false.",
+                  "meta,propose", "Recorded capability path plus a direct answer.") != 0)
+        return -1;
+    }
   }
 
   /* 仅本地向量记忆开启时暴露；写入 vdb，不写 MEMORY.md */
@@ -418,7 +432,9 @@ static const char *tensor_domain(const cap_row_t *r) {
   if (strstr(t, "code") || strstr(t, "compile") || strncmp(n, "cc_", 3) == 0) return "code";
   if (strstr(t, "git") || strncmp(n, "git_", 4) == 0) return "git";
   if (!r || r->effect == CAP_EFFECT_NETWORK || strncmp(n, "http_", 5) == 0) return "net";
-  if (strcmp(n, "propose_capability") == 0 || strcmp(n, "memory_add") == 0) return "meta";
+  if (strcmp(n, "propose_capability") == 0 || strcmp(n, "memory_add") == 0 ||
+      strcmp(n, "universal_consult") == 0)
+    return "meta";
   if (strcmp(n, "date_iso") == 0 || strcmp(n, "uname_info") == 0 || strcmp(n, "pwd_print") == 0)
     return "ops";
   if (r->effect == CAP_EFFECT_EXEC) return "ops";
