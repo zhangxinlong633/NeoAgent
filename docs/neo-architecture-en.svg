@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 560" width="1100" height="560" role="img" aria-labelledby="title desc">
-  <title id="title">Neo agent closed-loop architecture</title>
-  <desc id="desc">The LLM decides and produces or selects a DAG; the DAG schedules tools from the Capability Matrix; Memory auto-stores and deliberately stores valuable information and feeds decisions.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 640" width="1180" height="640" role="img" aria-labelledby="title desc">
+  <title id="title">Neo Agent runtime</title>
+  <desc id="desc">The user enters through neo shell. Builtins finish locally. Everything else goes to the LLM: a named DAG runs the graph and stops on failure; chat keeps going along the capability tensor on the same Capability Matrix. Policy guards the call. Memory stays on the machine and is recalled.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#4A5A68"/>
@@ -11,60 +11,66 @@
     </marker>
   </defs>
 
-  <rect width="1100" height="560" rx="14" fill="#EEF2F5"/>
-  <rect x="18" y="18" width="1064" height="524" rx="12" fill="#F7F9FB" stroke="#D9E1EA"/>
+  <rect width="1180" height="640" rx="14" fill="#EEF2F5"/>
+  <rect x="16" y="16" width="1148" height="608" rx="12" fill="#F7F9FB" stroke="#D9E1EA"/>
 
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="40" y="48" font-size="11" fill="#667788">Closed loop: decide -&gt; schedule -&gt; invoke arsenal -&gt; retain memory -&gt; decide again</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="36" y="48" font-size="12" fill="#667788">Enter through the shell: builtins return directly; everything else is an LLM choice of a DAG, or a chat step along the tensor. Policy guards. Memory stays local.</text>
 
-  <rect x="40" y="210" width="120" height="88" rx="10" fill="#1F6F8B"/>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="100" y="246" text-anchor="middle" fill="#FFFFFF" font-size="14" font-weight="700">Business goal</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="100" y="268" text-anchor="middle" fill="#D5EAF2" font-size="11.5">What must get done</text>
+  <rect x="36" y="228" width="118" height="92" rx="10" fill="#1F6F8B"/>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="95" y="268" text-anchor="middle" fill="#FFFFFF" font-size="15" font-weight="700">User</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="95" y="292" text-anchor="middle" fill="#D5EAF2" font-size="12">the job to finish</text>
 
-  <rect x="210" y="190" width="168" height="128" rx="10" fill="#15202B"/>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="294" y="228" text-anchor="middle" fill="#FFFFFF" font-size="14" font-weight="700">Decision brain</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="294" y="250" text-anchor="middle" fill="#AEB8C2" font-size="12">LLM</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="294" y="274" text-anchor="middle" fill="#8E9CAA" font-size="11">Understand / plan steps</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="294" y="294" text-anchor="middle" fill="#8E9CAA" font-size="11">Generate or select a DAG</text>
+  <rect x="196" y="196" width="210" height="156" rx="10" fill="#15202B"/>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="301" y="230" text-anchor="middle" fill="#FFFFFF" font-size="16" font-weight="700">neo shell</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="301" y="254" text-anchor="middle" fill="#AEB8C2" font-size="12">prompt · Tab · history</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="301" y="278" text-anchor="middle" fill="#8E9CAA" font-size="12">builtins return here</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="301" y="302" text-anchor="middle" fill="#8E9CAA" font-size="12">everything else to Neo</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="301" y="326" text-anchor="middle" fill="#7D8C9A" font-size="11">replies render Markdown</text>
 
-  <rect x="430" y="120" width="176" height="100" rx="10" fill="#FFFFFF" stroke="#2F6F7E" stroke-width="1.5"/>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="518" y="158" text-anchor="middle" fill="#15202B" font-size="14" font-weight="700">Scheduler</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="518" y="180" text-anchor="middle" fill="#5A6A78" font-size="11.5" font-weight="500">DAG</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="518" y="200" text-anchor="middle" fill="#5A6A78" font-size="11.5" font-weight="500">Advance by graph / reviewable</text>
+  <rect x="448" y="214" width="168" height="120" rx="10" fill="#15202B"/>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="532" y="252" text-anchor="middle" fill="#FFFFFF" font-size="15" font-weight="700">Decision</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="532" y="276" text-anchor="middle" fill="#AEB8C2" font-size="12">LLM</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="532" y="300" text-anchor="middle" fill="#8E9CAA" font-size="12">pick an existing flow</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="532" y="320" text-anchor="middle" fill="#8E9CAA" font-size="12">or keep going in chat</text>
 
-  <rect x="430" y="260" width="176" height="100" rx="10" fill="#FFFFFF" stroke="#2F6F7E" stroke-width="1.5"/>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="518" y="298" text-anchor="middle" fill="#15202B" font-size="14" font-weight="700">Arsenal</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="518" y="320" text-anchor="middle" fill="#5A6A78" font-size="11.5" font-weight="500">Capability Matrix</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="518" y="340" text-anchor="middle" fill="#5A6A78" font-size="11.5" font-weight="500">Governed tools and skills</text>
+  <rect x="660" y="118" width="200" height="108" rx="10" fill="#FFFFFF" stroke="#2F6F7E" stroke-width="1.5"/>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="760" y="154" text-anchor="middle" fill="#15202B" font-size="15" font-weight="700">DAG</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="760" y="178" text-anchor="middle" fill="#5A6A78" font-size="12">named graph, fixed path</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="760" y="200" text-anchor="middle" fill="#5A6A78" font-size="12">stop on failure</text>
 
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="518" y="248" text-anchor="middle" fill="#3E4E5C" font-size="11" font-weight="700">Combined execution</text>
+  <rect x="660" y="268" width="200" height="120" rx="10" fill="#FFFFFF" stroke="#2F6F7E" stroke-width="1.5"/>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="760" y="304" text-anchor="middle" fill="#15202B" font-size="15" font-weight="700">Capability tensor</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="760" y="328" text-anchor="middle" fill="#5A6A78" font-size="12">domain × effect × place</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="760" y="350" text-anchor="middle" fill="#5A6A78" font-size="12">chat moves to the next cell</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="760" y="370" text-anchor="middle" fill="#5A6A78" font-size="12">same tool names</text>
 
-  <rect x="640" y="200" width="120" height="88" rx="10" fill="#FFFFFF" stroke="#C5D0DB"/>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="700" y="236" text-anchor="middle" fill="#15202B" font-size="14" font-weight="700">Guardrails</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="700" y="258" text-anchor="middle" fill="#5A6A78" font-size="11.5" font-weight="500">Policy</text>
+  <rect x="904" y="150" width="230" height="100" rx="10" fill="#FFFFFF" stroke="#C5D0DB"/>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="1019" y="186" text-anchor="middle" fill="#15202B" font-size="15" font-weight="700">Capability Matrix</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="1019" y="210" text-anchor="middle" fill="#5A6A78" font-size="12">one table</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="1019" y="230" text-anchor="middle" fill="#5A6A78" font-size="12">builtin / command / mcp</text>
 
-  <rect x="810" y="190" width="150" height="128" rx="10" fill="#FFFFFF" stroke="#C5D0DB"/>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="885" y="232" text-anchor="middle" fill="#15202B" font-size="14" font-weight="700">Outcome</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="885" y="254" text-anchor="middle" fill="#5A6A78" font-size="11.5" font-weight="500">DAG + Matrix</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="885" y="276" text-anchor="middle" fill="#5A6A78" font-size="11.5" font-weight="500">Get one job done</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="885" y="298" text-anchor="middle" fill="#5A6A78" font-size="11.5" font-weight="500">Reviewable result</text>
+  <rect x="904" y="278" width="230" height="78" rx="10" fill="#FFFFFF" stroke="#C5D0DB"/>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="1019" y="310" text-anchor="middle" fill="#15202B" font-size="15" font-weight="700">Policy</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="1019" y="332" text-anchor="middle" fill="#5A6A78" font-size="12">allow, cost, path sandbox</text>
 
-  <rect x="210" y="420" width="750" height="92" rx="10" fill="#FFF8F0" stroke="#E0C19A" stroke-width="1.4"/>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="585" y="454" text-anchor="middle" fill="#15202B" font-size="14" font-weight="700">Autonomous memory (retention in the loop)</text>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="585" y="478" text-anchor="middle" fill="#5A6A78" font-size="11.5" font-weight="500">Auto-store valuable cues / deliberate writes / recall feeds the brain</text>
+  <path d="M154 274 H196" stroke="#4A5A68" stroke-width="1.7" fill="none" marker-end="url(#a)"/>
+  <path d="M406 274 H448" stroke="#4A5A68" stroke-width="1.7" fill="none" marker-end="url(#a)"/>
+  <path d="M616 250 C640 210 648 172 660 172" stroke="#4A5A68" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <path d="M616 300 C640 330 648 328 660 328" stroke="#4A5A68" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <path d="M860 172 H904" stroke="#4A5A68" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <path d="M860 328 H904" stroke="#4A5A68" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <path d="M1019 250 V278" stroke="#4A5A68" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
 
-  <path d="M160 254 H210" stroke="#4A5A68" stroke-width="1.7" fill="none" marker-end="url(#a)"/>
-  <path d="M378 230 C400 230 410 170 430 170" stroke="#4A5A68" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
-  <path d="M378 278 C400 278 410 310 430 310" stroke="#4A5A68" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
-  <path d="M606 170 H620 244 H640" stroke="#4A5A68" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
-  <path d="M606 310 H620 244" stroke="#4A5A68" stroke-width="1.5" fill="none"/>
-  <path d="M760 244 H810" stroke="#4A5A68" stroke-width="1.7" fill="none" marker-end="url(#a)"/>
-  <path d="M518 220 V260" stroke="#2F6F7E" stroke-width="1.6" fill="none" marker-end="url(#a)"/>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="426" y="266" text-anchor="middle" fill="#3E4E5C" font-size="11">else</text>
 
-  <path d="M294 318 V420" stroke="#B07A3A" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#am)"/>
-  <path d="M518 360 V420" stroke="#B07A3A" stroke-width="1.4" stroke-dasharray="5 4" fill="none" marker-end="url(#am)"/>
-  <path d="M885 318 V420" stroke="#B07A3A" stroke-width="1.4" stroke-dasharray="5 4" fill="none" marker-end="url(#am)"/>
-  <path d="M210 466 H100 254" stroke="#B07A3A" stroke-width="1.4" stroke-dasharray="5 4" fill="none" marker-end="url(#am)"/>
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="148" y="450" text-anchor="middle" fill="#B07A3A" font-size="10.5">Recall</text>
+  <rect x="196" y="470" width="938" height="88" rx="10" fill="#FFF8F0" stroke="#E0C19A" stroke-width="1.4"/>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="665" y="506" text-anchor="middle" fill="#15202B" font-size="15" font-weight="700">Memory · stays on this machine</text>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="665" y="532" text-anchor="middle" fill="#5A6A78" font-size="12">recall into the next decision · store what is worth keeping · nothing leaves the host</text>
 
-  <text font-family="Helvetica Neue, Arial, sans-serif" x="40" y="536" font-size="11" fill="#667788">LLM produces/selects the DAG / DAG schedules / Capability Matrix supplies tools / Memory stores valuable information</text>
+  <path d="M301 352 V470" stroke="#B07A3A" stroke-width="1.4" stroke-dasharray="5 4" fill="none" marker-end="url(#am)"/>
+  <path d="M532 334 V470" stroke="#B07A3A" stroke-width="1.4" stroke-dasharray="5 4" fill="none" marker-end="url(#am)"/>
+  <path d="M196 514 H95 V322" stroke="#B07A3A" stroke-width="1.4" stroke-dasharray="5 4" fill="none" marker-end="url(#am)"/>
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="148" y="500" text-anchor="middle" fill="#B07A3A" font-size="11">recall</text>
+
+  <text font-family="Helvetica Neue, Arial, sans-serif" x="36" y="592" font-size="12" fill="#667788">DAG is the path · the matrix is what can be called · the tensor picks the next cell on that same table · Policy guards</text>
 </svg>

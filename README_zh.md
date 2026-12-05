@@ -3,18 +3,20 @@
 Neo Agent 是面向明确目标的可移植 Agent 运行时。它在可控边界内完成状态核查、材料整理、SOP 运维、仓库旁路执行等一类工作：目标进入白名单能力清单，按图调度落地——不是闲聊机器人，也不是最强编码 IDE。核心能力是目标可编排、能力可治理、边界可强制、记忆留在本机。同一套契约覆盖从单机 CLI 到工业边缘、具身平台与厂区联动，把云端智能接到真实系统并跑稳；当前交付以本机轻量运行为主。
 
 <p align="center">
-  <img src="docs/neo-architecture-zh.webp" alt="Neo Agent 闭环：LLM、DAG、Capability Matrix、Memory" width="920" />
+  <img src="docs/neo-architecture-zh.webp" alt="Neo Agent 运行时：shell、LLM、DAG、能力张量、矩阵、Policy、Memory" width="920" />
 </p>
 
-闭环里各块的职责：
+图里各块的职责：
 
-1. **LLM** — 决策大脑：理解目标，规划步骤，生成或选用 DAG。
-2. **DAG** — 调度框架：按约定拓扑推进，路径可复查。
-3. **Capability Matrix** — 武器库：清单内工具与本事（builtin / 命令 / MCP / 目录包）。
-4. **Policy** — 守门：默认禁止、白名单与资源上限。
-5. **Memory** — 自主记忆：本机写入与召回，反哺后续决策。
+1. **neo shell** — 进来的地方：内建直接做完，其余交给 Neo。
+2. **LLM** — 理解要办的事，选用已有 DAG，或在对话里继续。
+3. **DAG** — 具名流程按图走，失败即停。
+4. **能力张量** — 在同一张矩阵上按 `domain × effect × place` 换下一格，对话里不因一格失败就停。
+5. **Capability Matrix** — 唯一的那张表：builtin、命令、MCP。
+6. **Policy** — 许不许、贵不贵、路径沙箱。
+7. **Memory** — 本机写入与召回，供下一轮决策。
 
-执行脊梁是产品三角 **DAG ∥ Capability Matrix ∥ Policy**；LLM 与 Memory 分别补上决策与跨会话留存。部署偏轻量：换环境改配置即可。
+执行脊梁仍是 **DAG ∥ Capability Matrix ∥ Policy**。张量是在这张表上选型，不是第二套工具。shell 是入口，不是内核。
 
 ---
 

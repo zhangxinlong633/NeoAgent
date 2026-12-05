@@ -3,18 +3,20 @@
 Neo Agent is a portable, goal-oriented agent runtime. It completes bounded work—status checks, material organization, SOP-style ops, repo-side execution—inside explicit policy: goals land on an allow-listed capability set and run by graph. Not a chat toy. Not the strongest coding IDE. Its core is orchestration you can trust: goals stay composable, capabilities stay governed, boundaries stay enforced, memory stays on-host. The same contract spans a single-machine CLI through industrial edge, embodied platforms, and plant linkage—cloud intelligence wired into real systems. What ships today is the lightweight on-host runtime.
 
 <p align="center">
-  <img src="docs/neo-architecture-en.webp" alt="Neo Agent closed loop: LLM, DAG, Capability Matrix, Memory" width="920" />
+  <img src="docs/neo-architecture-en.webp" alt="Neo Agent runtime: shell, LLM, DAG, capability tensor, matrix, policy, memory" width="920" />
 </p>
 
-What each piece does in the loop:
+What each piece does:
 
-1. **LLM** — decision brain: understand the goal, plan steps, generate or select a DAG.
-2. **DAG** — scheduler: advance by agreed topology; paths stay reviewable.
-3. **Capability Matrix** — arsenal: allow-listed tools (builtins / commands / MCP / directory packs).
-4. **Policy** — guardrails: defaults-deny, allow-lists, and resource limits.
-5. **Memory** — autonomous retention: on-host store and recall that feed later decisions.
+1. **neo shell** — the way in: builtins return immediately; everything else is handed to Neo.
+2. **LLM** — understands the job, picks a named DAG, or keeps going in chat.
+3. **DAG** — runs a named graph and stops on failure.
+4. **Capability tensor** — on the same matrix, chat moves to the next cell (`domain × effect × place`) instead of stopping.
+5. **Capability Matrix** — the one table of builtins, commands, and MCP tools.
+6. **Policy** — allow, cost, and the path sandbox.
+7. **Memory** — on-host store and recall for the next decision.
 
-The execution spine is **DAG ∥ Capability Matrix ∥ Policy**; LLM and Memory close the loop on decision and cross-session retention. Deployment stays light: change config per environment.
+The spine is still **DAG ∥ Capability Matrix ∥ Policy**. The tensor is how chat chooses the next row of that matrix. The shell is the entrance, not a second tool system.
 
 ---
 
