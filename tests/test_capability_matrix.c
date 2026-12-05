@@ -111,13 +111,25 @@ static int test_build_schema_fixture(void) {
 
   listing = capability_matrix_prompt_listing(&m);
   if (!listing || !strstr(listing, "schema_echo") || !strstr(listing, "command") ||
-      !strstr(listing, "builtin")) {
+      !strstr(listing, "builtin") || !strstr(listing, "domain × effect × place") ||
+      !strstr(listing, "fs × read × local")) {
     free(listing);
     capability_matrix_free(&m);
     config_free(&conf);
     FAIL("listing labels");
   }
   free(listing);
+
+  {
+    char hint[512];
+    int expanded = capability_tensor_expand(&m, "read_file", hint, sizeof(hint));
+    if (expanded < 1 || !strstr(hint, "write_file") || !strstr(hint, "不要停")) {
+      fprintf(stderr, "FAIL tensor expand: %s\n", hint);
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+  }
 
   /* disabled row omitted from OpenAI tools JSON */
   row = capability_matrix_find(&m, "write_file");

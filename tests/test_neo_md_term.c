@@ -32,6 +32,35 @@ int main(void) {
     FAIL("missing table separator");
   }
   free(buf);
+  buf = NULL;
+  n = 0;
+  mem = open_memstream(&buf, &n);
+  if (!mem) FAIL("open_memstream reply");
+  rc = neo_term_print_reply("结果\n- 上证: 3618\n路径 ./src/dag.c\n\n总结\n全部完成。\n",
+                            strlen("结果\n- 上证: 3618\n路径 ./src/dag.c\n\n总结\n全部完成。\n"), mem, 0);
+  fclose(mem);
+  if (rc != 0) FAIL("reply");
+  if (!buf || strstr(buf, "结果") || strstr(buf, "总结") || strstr(buf, "全部完成"))
+    FAIL("heading or summary still shown");
+  if (!strstr(buf, "3618")) FAIL("reply text");
+  free(buf);
+  buf = NULL;
+  n = 0;
+  mem = open_memstream(&buf, &n);
+  if (!mem) FAIL("open_memstream md section");
+  {
+    static const char *mdsec =
+        "结果\n"
+        "**一、模型火箭**\n"
+        "1. **箭体**：纸筒，直径 30mm。\n"
+        "2. **发动机**：购买成品。\n";
+    rc = neo_term_print_reply(mdsec, strlen(mdsec), mem, 0);
+  }
+  fclose(mem);
+  if (rc != 0) FAIL("md section");
+  if (!buf || strstr(buf, "**")) FAIL("raw markdown left");
+  if (!strstr(buf, "模型火箭") || !strstr(buf, "箭体") || !strstr(buf, "1.")) FAIL("md section text");
+  free(buf);
   fprintf(stderr, "ok test_neo_md_term\n");
   return 0;
 }

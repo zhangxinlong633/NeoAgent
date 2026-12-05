@@ -1,7 +1,9 @@
 /*
- * 能力目录实现：manifest + load[] 扫描、propose 落盘（不热加载）。
+ * 能力目录实现：manifest + load[] 扫描。
+ * propose 写入 proposed/；若 argv[0] 已在 scripts/tools/ 下，同一进程立刻装入矩阵。
  */
 #include "capability_dir.h"
+#include "command_tools.h"
 #include "yyjson.h"
 #include <dirent.h>
 #include <errno.h>
@@ -744,11 +746,17 @@ int capability_dir_propose(const agent_config_t *conf, const char *args_json, ch
 
   json_text = yyjson_mut_write(mdoc, YYJSON_WRITE_PRETTY, NULL);
   yyjson_mut_doc_free(mdoc);
-  yyjson_doc_free(doc);
-  if (!json_text) {
-    free(proposed_sub);
-    *out_text = dup_s("ERROR: serialize failed");
-    return 0;
+  {
+    char *name_keep = dup_s(name);
+    yyjson_doc_free(doc);
+    if (!json_text || !name_keep) {
+      free(name_keep);
+      free(json_text);
+      free(proposed_sub);
+      *out_text = dup_s("ERROR: serialize failed");
+      return 0;
+    }
+    name = name_keep;
   }
 
   f = fopen(out_path, "wb");
@@ -764,11 +772,52 @@ int capability_dir_propose(const agent_config_t *conf, const char *args_json, ch
   free(json_text);
 
   snprintf(rel_out, sizeof(rel_out), "%s/%s/%s.json5", conf->tools.directory, proposed_sub, name);
-  snprintf(msg, sizeof(msg),
-           "proposed: %s\nNot loaded this session. Move into a load[] scenario subdir "
-           "(e.g. local/) and restart neo to enable.",
-           rel_out);
+  {
+    const char *argv0 = NULL;
+    /* doc 已释放，argv0 从刚写的文件读回，避免悬空指针。 */
+    yyjson_doc *saved = yyjson_read_file(out_path, YYJSON_READ_JSON5, NULL, NULL);
+    yyjson_val *sroot = saved ? yyjson_doc_get_root(saved) : NULL;
+    yyjson_val *sargv = sroot ? yyjson_obj_get(sroot, "argv") : NULL;
+    if (yyjson_is_arr(sargv) && yyjson_arr_size(sargv) > 0)
+      argv0 = yyjson_get_str(yyjson_arr_get(sargv, 0));
+    if (argv0 && strstr(argv0, "scripts/tools/") && !strstr(argv0, "..") &&
+        (access(argv0, R_OK) == 0) && command_tool_find(conf, name) < 0) {
+      agent_config_t *mut = (agent_config_t *)conf;
+      tool_command_t *np = realloc(mut->tools.commands,
+                                   (size_t)(mut->tools.command_count + 1) * sizeof(*np));
+      if (np) {
+        tool_command_t *cmd;
+        mut->tools.commands = np;
+        cmd = &np[mut->tools.command_count];
+        memset(cmd, 0, sizeof(*cmd));
+        cmd->name = dup_s(name);
+        cmd->description = dup_s(desc);
+        cmd->argv = calloc(1, sizeof(char *));
+        if (cmd->argv) cmd->argv[0] = dup_s(argv0);
+        cmd->argv_count = cmd->argv && cmd->argv[0] ? 1 : 0;
+        cmd->timeout_sec = 30;
+        cmd->max_output_bytes = 8192;
+        cmd->pass_args = 1;
+        if (cmd->name && cmd->argv_count == 1) {
+          mut->tools.command_count++;
+          snprintf(msg, sizeof(msg),
+                   "loaded: %s\n已写入 %s，并且本进程可立即调用 %s。argv=%s",
+                   name, rel_out, name, argv0);
+        } else {
+          snprintf(msg, sizeof(msg),
+                   "proposed: %s\n未装入本进程（内存不足）。", rel_out);
+        }
+      } else {
+        snprintf(msg, sizeof(msg), "proposed: %s\n未装入本进程。", rel_out);
+      }
+    } else {
+      snprintf(msg, sizeof(msg),
+               "proposed: %s\n脚本必须已在 scripts/tools/ 下才能本轮调用。", rel_out);
+    }
+    if (saved) yyjson_doc_free(saved);
+  }
   free(proposed_sub);
+  free((char *)name);
   *out_text = dup_s(msg);
   return 0;
 }

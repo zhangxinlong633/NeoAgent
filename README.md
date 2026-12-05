@@ -91,6 +91,15 @@ Common entry points:
 6. Multi-turn REPL — `./neo -D` (memory) or `./neo -D -S id` (mount disk session) / `--socket PATH`
 7. Memory — `./neo memory store|recall "…"`
 8. Profile — `./neo -p demo …`
+9. Shell — `./neo shell`, or `./neo` with no args on a terminal
+
+The shell prompt is the shortened working directory plus `neo%`. Builtins (`help`, `ls`, `cd`, `cat`, `cal`, …) run before the model. Other lines are work for Neo. History is kept in `.neo/shell_history`. Tab completes commands and paths. Empty-line Ctrl-D exits. Replies render Markdown and omit the `结果` / `总结` labels and the `neo>` marker.
+
+![help](docs/shell-help.png)
+
+![ls](docs/shell-ls.png)
+
+![reply](docs/shell-reply.png)
 
 More examples: [`docs/manual.md`](docs/manual.md) (user manual), [`docs/examples.md`](docs/examples.md), [`example/usage/`](example/usage/). Matrix and DAG: [`docs/tool.md`](docs/tool.md), [`docs/dag.md`](docs/dag.md).
 

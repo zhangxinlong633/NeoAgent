@@ -162,6 +162,29 @@ roles: {
 
 无 `-S` 时**仅内存轮次**，进程结束历史消失。带 `-S` 时 stderr 会打印 `neo daemon: session=…`；交互提示符为 `User[id]>`。管道 / `--socket` 仍为无前缀原文。交互输入会打开终端 `IUTF8`，退格按 UTF-8 字符删除（而非按字节）。
 
+开机之后的默认交互壳是 `neo shell`，不是内核。终端里不带参数直接运行 `./neo` 也会进入它。
+
+提示符是当前目录加 `neo%`（家目录收成 `~`）。启动时不印说明，也不印 `session=shell`。说一句要做的事，这一轮就落地一块；没做完的留在会话 `shell` 里，下一句接着做。回复直接出正文：Markdown 会渲染（粗体、编号、行内代码），不显示 `结果` / `总结` 标题，也不显示 `neo>`。模型若仍写出「总结」那一段，显示时整段丢掉。
+
+内建命令在进模型之前处理，输出按列上色。`help` 列出全部。常用的有 `ls`、`cd`、`pushd`/`popd`/`dirs`、`pwd`、`echo`、`cat`/`head`/`tail`、`mkdir`、`touch`、`basename`、`dirname`、`realpath`、`wc`、`date`、`cal`、`whoami`、`id`、`hostname`、`uptime`、`sys`、`env`/`export`/`unset`、`alias`、`type`、`commands`、`dags`、`history`、`clear`、`exit`。`cd` 不带参数回家目录，`cd -` 回到上一处。`history` 写在 `.neo/shell_history`，最多保留 200 条，重启后上下方向键还能翻到。Tab 补全命令和路径；Ctrl-U 清掉当前行，Ctrl-L 清屏，Ctrl-C 取消本行，空行 Ctrl-D 退出。以 `!` 开头的一行交给 `/bin/sh`。
+
+![help](shell-help.png)
+
+![ls](shell-ls.png)
+
+![builtins](shell-builtins.png)
+
+![reply](shell-reply.png)
+
+要把它设成登录壳：
+
+```bash
+echo "$(pwd)/neo" | sudo tee -a /etc/shells
+chsh -s "$(pwd)/neo"
+```
+
+配置仍从当前目录的 `config/config.json5` 读取；登录后若工作目录不是仓库，先设置 `NEO_CONFIG`。
+
 ---
 
 ## 5. 机读输出（对接程序）

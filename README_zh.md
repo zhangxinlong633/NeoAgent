@@ -91,6 +91,15 @@ cp config/config.json5.example config/config.json5
 6. 多轮 REPL — `./neo -D`（内存）或 `./neo -D -S id`（挂载落盘）/ `--socket PATH`
 7. 记忆 — `./neo memory store|recall "…"`
 8. Profile — `./neo -p demo …`
+9. 交互壳 — `./neo shell`，或在终端里不带参数直接 `./neo`
+
+提示符是缩短后的当前目录加 `neo%`。`help`、`ls`、`cd`、`cat`、`cal` 等内建在进模型之前执行，并带颜色。其它话交给 Neo 去做。历史写在 `.neo/shell_history`，重启后还在。Tab 补全命令和路径。空行 Ctrl-D 退出。回复会渲染 Markdown，不印 `结果` / `总结` 标题，也不印 `neo>`。
+
+![help](docs/shell-help.png)
+
+![ls](docs/shell-ls.png)
+
+![reply](docs/shell-reply.png)
 
 更多样例：[`docs/manual.md`](docs/manual.md)（使用手册）、[`docs/examples.md`](docs/examples.md)、[`example/usage/`](example/usage/)。矩阵与 DAG：[`docs/tool.md`](docs/tool.md)、[`docs/dag.md`](docs/dag.md)。
 

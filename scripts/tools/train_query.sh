@@ -198,6 +198,53 @@ try:
         fail("no trains found for %s %s(%s)->%s(%s)%s" % (
             date, from_name, from_code, to_name, to_code, extra))
 
+    # 12306 余票接口不返回票价；票价需另查票价接口（queryTicketPrice）。
+    # 这里对每趟车补一次票价查询，失败则留空，不影响时刻表输出。
+    price_cache = {}
+
+    def fetch_price(train_no, seat_codes):
+        """返回 {seat_code: price_str}；失败返回 {}。"""
+        if train_no in price_cache:
+            return price_cache[train_no]
+        pq = urllib.parse.urlencode({
+            "train_no": train_no,
+            "from_station_no": seat_codes[0],
+            "to_station_no": seat_codes[1],
+            "seat_types": seat_codes[2],
+            "train_date": date,
+        })
+        purl = BASE + "/otn/leftTicket/queryTicketPrice?" + pq
+        pj = os.path.join(tmpdir, "price.json")
+        res = run([
+            curl, "-fsSL", "--max-time", "15", "-A", UA,
+            "-b", cj, "-c", cj,
+            "-H", "Referer: " + BASE + "/otn/leftTicket/init",
+            "-o", pj, purl,
+        ])
+        prices = {}
+        if res.returncode == 0:
+            try:
+                pdata = json.loads(open(pj, "r", encoding="utf-8", errors="replace").read() or "")
+                d = pdata.get("data") or {}
+                # 常见键：O=二等座 M=一等座 9=商务座 P=特等座 A=高级软卧 ...
+                for k, v in d.items():
+                    if isinstance(v, str) and re.fullmatch(r"\d+(\.\d+)?", v):
+                        prices[k] = v
+            except (json.JSONDecodeError, OSError):
+                pass
+        try:
+            os.remove(pj)
+        except OSError:
+            pass
+        price_cache[train_no] = prices
+        return prices
+
+    # 座位代码 -> 中文名（用于展示）
+    SEAT_NAME = {
+        "O": "二等", "M": "一等", "9": "商务", "P": "特等",
+        "A": "高软", "4": "软卧", "3": "硬卧", "1": "硬座", "2": "软座",
+    }
+
     out = []
     for row in rows:
         f = row.split("|")
@@ -206,8 +253,22 @@ try:
         code = f[3]
         if not re.match(r"^[GDC]", code):
             continue
-        # 字段：3=车次 8=发时 9=到时 10=历时
-        out.append("%s %s->%s %s" % (code, f[8], f[9], f[10]))
+        # 字段：2=train_no 3=车次 8=发时 9=到时 10=历时
+        # 16=from_station_no 17=to_station_no 35=seat_types
+        train_no = f[2] if len(f) > 2 else ""
+        from_no = f[16] if len(f) > 16 else ""
+        to_no = f[17] if len(f) > 17 else ""
+        seat_types = f[35] if len(f) > 35 else ""
+        price_str = ""
+        if train_no and from_no and to_no:
+            prices = fetch_price(train_no, (from_no, to_no, seat_types))
+            parts = []
+            for sc in ("O", "M", "9"):
+                if sc in prices:
+                    parts.append("%s¥%s" % (SEAT_NAME.get(sc, sc), prices[sc]))
+            if parts:
+                price_str = " " + " ".join(parts)
+        out.append("%s %s->%s %s%s" % (code, f[8], f[9], f[10], price_str))
         if len(out) >= 20:
             break
 

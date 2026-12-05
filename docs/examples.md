@@ -368,6 +368,17 @@ echo "现在几点（UTC）？请用工具" | nc -U /tmp/neo.sock
 ```
 
 socket 为一发一收原文，不加 `User>` / `neo>` 前缀。
+
+### 6.3 登录壳 `neo shell`
+
+终端里 `./neo shell`，或不带参数直接 `./neo`。提示符是缩短路径加 `neo%`。内建（`help`、`ls`、`cat`、`cal` 等）带颜色，且不进模型。其它输入交给 Neo。历史在 `.neo/shell_history`。Tab 补全；空行 Ctrl-D 退出。回复渲染 Markdown，不印 `neo>`，也不印「结果 / 总结」标题。
+
+![help](shell-help.png)
+
+![ls](shell-ls.png)
+
+![reply](shell-reply.png)
+
 ---
 
 ## 7. Profile 与脚本入口

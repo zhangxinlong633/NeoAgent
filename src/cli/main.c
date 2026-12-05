@@ -63,6 +63,7 @@ static void build_user_message(char *buf, size_t cap, char **argv, int start, in
 
 static void print_usage(const char *prog) {
   fprintf(stderr, "Usage: %s [OPTIONS] \"your message\"\n", prog);
+  fprintf(stderr, "       %s [OPTIONS] shell\n", prog);
   fprintf(stderr, "       %s [OPTIONS] daemon|-D|--daemon [--socket PATH]\n", prog);
   fprintf(stderr, "       %s [OPTIONS] dag run NAME\n", prog);
   fprintf(stderr, "       %s [OPTIONS] plan [--steps N] [-o FILE] \"task\"\n", prog);
@@ -88,6 +89,7 @@ static void print_usage(const char *prog) {
   fprintf(stderr, "  -o, --output FILE   Chat: write reply/JSON to FILE; plan/run: save dags JSON\n");
   fprintf(stderr, "  --steps N           (with plan/run) Soft target step count (default 10, max 32)\n");
   fprintf(stderr, "  -h, --help          Show this help\n");
+  fprintf(stderr, "  shell               Login shell after boot (also: no args on a terminal)\n");
   fprintf(stderr, "  -D, --daemon        Same as subcommand daemon (stdin multi-turn)\n");
   fprintf(stderr, "  daemon              Run as daemon: read from stdin, reply to stdout\n");
   fprintf(stderr, "  --socket PATH       (with daemon) Listen on Unix socket instead of stdin\n");
@@ -98,13 +100,13 @@ static void print_usage(const char *prog) {
   fprintf(stderr, "  memory store TEXT   Append note into local vector DB (not MEMORY.md)\n");
 }
 
-/* 助手正文输出：可选 md4c 终端渲染；失败则回退原文。 */
+/* 助手正文输出：结果/总结分段上色；Markdown 走 md4c；失败则回退原文。 */
 static void neo_print_assistant(const char *data, size_t size, int render) {
   int use_color;
   if (!data || !size) return;
   if (render) {
     use_color = isatty(STDOUT_FILENO) ? 1 : 0;
-    if (neo_md_term_render(data, size, stdout, use_color) == 0) {
+    if (neo_term_print_reply(data, size, stdout, use_color) == 0) {
       if (data[size - 1] != '\n') putchar('\n');
       return;
     }
@@ -402,6 +404,7 @@ int main(int argc, char **argv) {
 
   const char *socket_path = NULL;
   int daemon_mode = 0;
+  int shell_mode = 0;
   int debug = 0;
   int verbose = 0;
   int render = 1; /* 默认终端 Markdown 渲染；--no-render 关闭 */
@@ -472,6 +475,12 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[arg_start], "--run") == 0) {
       legacy_plan_run = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "shell") == 0) {
+      shell_mode = 1;
+      daemon_mode = 1;
       arg_start++;
       continue;
     }
@@ -609,6 +618,16 @@ int main(int argc, char **argv) {
 #endif
     (void)used_profile;
   }
+
+  /* 无参数且站在终端上：这就是开机后的默认壳，不是缺了子命令。登录壳的 argv[0] 以 - 开头。 */
+  if (!daemon_mode && !plan_mode && !run_mode && !memory_mode && !dag_mode &&
+      arg_start >= argc &&
+      (isatty(STDIN_FILENO) || (argv[0] && argv[0][0] == '-'))) {
+    shell_mode = 1;
+    daemon_mode = 1;
+  }
+  if (shell_mode) setenv("NEO_SHELL", "1", 1);
+  if (shell_mode && !session_spec) session_spec = "shell";
 
   if (daemon_mode) {
     agent_config_t conf;
@@ -910,12 +929,17 @@ int main(int argc, char **argv) {
             "Path tools are relative to capability_matrix.root (no leading /, no `..`). "
             "Command argv[0] may be relative under root or an absolute allowlisted path. "
             "http_get (when listed) is HTTPS-only with host allowlist and no redirects.\n"
-            "After tools, the final reply is only two short parts, in the user's language:\n"
-            "结果\n"
-            "(the program output or the one-line failure)\n"
-            "总结\n"
-            "(one sentence). Do not restate the tool list, the matrix, or setup instructions.\n"
-            "To compile and run one .c file, write it and call cc_build_run. Do not browse the repo first.\n"
+            "After tools, reply with only what the user asked for. "
+            "Do not add a 总结 section, a recap of what you did, or an offer of the next query. "
+            "Do not restate the tool list, the matrix, or setup instructions.\n"
+            "Capability tensor axes are domain × effect × place. "
+            "Pick the lowest-cost local cell that already does the job before browsing. "
+            "If that cell fails or the task is still unfinished, do not stop and do not explain the matrix. "
+            "Call the next capability named in the tensor expansion and continue until the task is done. "
+            "Questions about 股票, 行情, 大盘, 纳斯达克, Nasdaq, 美股, or a 6-digit A-share code must call stock_brief before answering. "
+            "Never claim that capability is missing until stock_brief has been called. "
+            "If stock_brief returns ERROR, propose_capability for a script already under scripts/tools, then call that new name in this same turn. "
+            "code × exec × local is cc_build_run.\n"
             "### Capability Matrix\n",
             SYSTEM_MAX - strlen(system_prompt) - 1);
     capability_matrix_init(&mx);

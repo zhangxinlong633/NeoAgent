@@ -23,6 +23,7 @@
 7. `architecture.md` — 目标架构与实现对照
 8. `migrate-json.md` — YAML → JSON5 迁移
 9. `neo-architecture-*.webp` / `.svg` / `.png` — 运行时架构图
+10. `shell-help.png` / `shell-ls.png` / `shell-builtins.png` / `shell-reply.png` — `neo shell` 样例截图（见 `manual.md` §4.5）
 
 ## 子目录
 

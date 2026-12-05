@@ -411,26 +411,170 @@ static const char *effect_label(cap_effect_t e) {
   }
 }
 
+/* 张量的领域轴。标签和名字不够时，按副作用落到 fs 或 ops。 */
+static const char *tensor_domain(const cap_row_t *r) {
+  const char *n = r && r->name ? r->name : "";
+  const char *t = r && r->tags ? r->tags : "";
+  if (strstr(t, "code") || strstr(t, "compile") || strncmp(n, "cc_", 3) == 0) return "code";
+  if (strstr(t, "git") || strncmp(n, "git_", 4) == 0) return "git";
+  if (!r || r->effect == CAP_EFFECT_NETWORK || strncmp(n, "http_", 5) == 0) return "net";
+  if (strcmp(n, "propose_capability") == 0 || strcmp(n, "memory_add") == 0) return "meta";
+  if (strcmp(n, "date_iso") == 0 || strcmp(n, "uname_info") == 0 || strcmp(n, "pwd_print") == 0)
+    return "ops";
+  if (r->effect == CAP_EFFECT_EXEC) return "ops";
+  return "fs";
+}
+
+static const char *tensor_place(const cap_row_t *r) {
+  if (r && r->effect == CAP_EFFECT_NETWORK) return "remote";
+  return "local";
+}
+
+/* 同一格里数字越小越先用：本地读 < 本地写 < 执行 < 出网。 */
+static int tensor_cost(const cap_row_t *r) {
+  if (!r) return 9;
+  if (r->effect == CAP_EFFECT_NETWORK) return 3;
+  if (r->effect == CAP_EFFECT_EXEC) return 2;
+  if (r->effect == CAP_EFFECT_WRITE) return 1;
+  return 0;
+}
+
+static int tensor_domain_rank(const char *d) {
+  if (!d) return 9;
+  if (strcmp(d, "code") == 0) return 0;
+  if (strcmp(d, "fs") == 0) return 1;
+  if (strcmp(d, "git") == 0) return 2;
+  if (strcmp(d, "ops") == 0) return 3;
+  if (strcmp(d, "net") == 0) return 4;
+  if (strcmp(d, "meta") == 0) return 5;
+  return 6;
+}
+
+static int tensor_cmp_rows(const cap_row_t *a, const cap_row_t *b) {
+  int c = tensor_domain_rank(tensor_domain(a)) - tensor_domain_rank(tensor_domain(b));
+  if (c) return c;
+  c = tensor_cost(a) - tensor_cost(b);
+  if (c) return c;
+  return strcmp(a->name ? a->name : "", b->name ? b->name : "");
+}
+
+/* 失败的那一格做不到时，在已有行里按「同领域、更高 cost、同一位置」挑下一步。 */
+int capability_tensor_expand(const capability_matrix_t *m, const char *failed_name, char *out,
+                             size_t out_sz) {
+  cap_row_t fake;
+  const cap_row_t *failed = NULL;
+  const char *domain;
+  int failed_cost, i, n = 0, written;
+  struct {
+    int score;
+    const char *name;
+  } best[8];
+  if (!out || out_sz < 8) return 0;
+  out[0] = '\0';
+  if (!m || !failed_name || !failed_name[0]) return 0;
+  failed = capability_matrix_find(m, failed_name);
+  if (!failed) {
+    memset(&fake, 0, sizeof(fake));
+    fake.name = (char *)failed_name;
+    fake.effect = CAP_EFFECT_EXEC;
+    failed = &fake;
+  }
+  domain = tensor_domain(failed);
+  failed_cost = tensor_cost(failed);
+  for (i = 0; i < m->count; i++) {
+    const cap_row_t *r = &m->rows[i];
+    const char *rd;
+    int score, gap, k;
+    if (!r->enabled || !r->name || strcmp(r->name, failed_name) == 0) continue;
+    rd = tensor_domain(r);
+    score = 0;
+    if (strcmp(rd, domain) == 0) score += 4;
+    gap = tensor_domain_rank(rd) - tensor_domain_rank(domain);
+    if (gap < 0) gap = -gap;
+    if (gap == 1) score += 2;
+    if (tensor_cost(r) > failed_cost) score += 3;
+    else if (tensor_cost(r) == failed_cost) score += 1;
+    if (strcmp(tensor_place(r), tensor_place(failed)) == 0) score += 1;
+    if (score < 4) continue;
+    if (n == 8 && score <= best[7].score) continue;
+    k = n < 8 ? n : 7;
+    while (k > 0 && best[k - 1].score < score) {
+      best[k] = best[k - 1];
+      k--;
+    }
+    if (n < 8) n++;
+    best[k].score = score;
+    best[k].name = r->name;
+  }
+  if (n > 4) n = 4;
+  if (n == 0) {
+    snprintf(out, out_sz, "沿能力张量继续，不要停。用已有能力组合把任务做完。");
+    return 0;
+  }
+  written = snprintf(out, out_sz, "沿能力张量继续，不要停。下一格可调用:");
+  for (i = 0; i < n && written > 0 && (size_t)written < out_sz; i++) {
+    written += snprintf(out + written, out_sz - (size_t)written, " %s", best[i].name);
+  }
+  return n;
+}
+
 char *capability_matrix_prompt_listing(const capability_matrix_t *m) {
   char *buf = NULL;
   size_t len = 0, cap = 0;
-  int i, any = 0;
+  int i, n = 0, any = 0;
+  int *idx;
   char line[1536];
+  char slice[96];
+  char prev_slice[96];
   if (!m || m->count == 0) return dup_s("(none)\n");
+  idx = malloc((size_t)m->count * sizeof(int));
+  if (!idx) return NULL;
+  prev_slice[0] = '\0';
   for (i = 0; i < m->count; i++) {
-    const cap_row_t *r = &m->rows[i];
-    if (!r->enabled || !r->name) continue;
+    if (!m->rows[i].enabled || !m->rows[i].name) continue;
+    idx[n++] = i;
+  }
+  for (i = 1; i < n; i++) {
+    int v = idx[i];
+    int j = i;
+    while (j > 0 && tensor_cmp_rows(&m->rows[idx[j - 1]], &m->rows[v]) > 0) {
+      idx[j] = idx[j - 1];
+      j--;
+    }
+    idx[j] = v;
+  }
+  if (buf_append(&buf, &len, &cap,
+                 "# 能力张量  domain × effect × place\n"
+                 "名称是某一格上的可执行行。先选领域和位置，再选 cost 更小的本地能力。\n") != 0) {
+    free(idx);
+    free(buf);
+    return NULL;
+  }
+  for (i = 0; i < n; i++) {
+    const cap_row_t *r = &m->rows[idx[i]];
     any = 1;
-    /* description 已含 When/Avoid；再单列 when/when_not 便于扫描选型。 */
-    snprintf(line, sizeof(line), "- %s (%s, %s): %s\n", r->name, src_label(r->source),
-             effect_label(r->effect), r->description ? r->description : "");
+    snprintf(slice, sizeof(slice), "%s × %s × %s", tensor_domain(r), effect_label(r->effect),
+             tensor_place(r));
+    if (strcmp(prev_slice, slice) != 0) {
+      snprintf(line, sizeof(line), "\n## %s  cost=%d\n", slice, tensor_cost(r));
+      if (buf_append(&buf, &len, &cap, line) != 0) {
+        free(idx);
+        free(buf);
+        return NULL;
+      }
+      snprintf(prev_slice, sizeof(prev_slice), "%s", slice);
+    }
+    snprintf(line, sizeof(line), "- %s (%s): %s\n", r->name, src_label(r->source),
+             r->description ? r->description : "");
     if (buf_append(&buf, &len, &cap, line) != 0) {
+      free(idx);
       free(buf);
       return NULL;
     }
     if (r->when) {
       snprintf(line, sizeof(line), "  when: %s\n", r->when);
       if (buf_append(&buf, &len, &cap, line) != 0) {
+        free(idx);
         free(buf);
         return NULL;
       }
@@ -438,18 +582,13 @@ char *capability_matrix_prompt_listing(const capability_matrix_t *m) {
     if (r->when_not) {
       snprintf(line, sizeof(line), "  when_not: %s\n", r->when_not);
       if (buf_append(&buf, &len, &cap, line) != 0) {
-        free(buf);
-        return NULL;
-      }
-    }
-    if (r->tags) {
-      snprintf(line, sizeof(line), "  tags: %s\n", r->tags);
-      if (buf_append(&buf, &len, &cap, line) != 0) {
+        free(idx);
         free(buf);
         return NULL;
       }
     }
   }
+  free(idx);
   if (!any) {
     free(buf);
     return dup_s("(none)\n");

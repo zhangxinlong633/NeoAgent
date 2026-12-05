@@ -10,6 +10,7 @@
 | `weather_wttr.json5` | `weather_wttr` | 经 `scripts/tools/weather-wttr.sh` 查询 wttr.in 短天气行 |
 | `train_query.json5` | `train_query` | 经 `scripts/tools/train_query.sh` 查询 12306 指定日期两站间 G/D/C 车次摘要 |
 | `cc_build_run.json5` | `cc_build_run` | 经 `scripts/tools/cc_build_run.sh` 编译并运行工作区内 `.c` 源文件，回传 stdout/stderr 与退出码 |
+| `stock_brief.json5` | `stock_brief` | 经 `scripts/tools/stock_brief.sh` 查 A 股指数或单只代码的最近公开报价，并说明明天是否为周末 |
 | `blender_showcase.json5` | `blender_showcase` | 本机 Blender 后台渲染展示静帧（金属环+玻璃球）；脚本见同目录 `blender_showcase.py` |
 | `blender_cup.json5` | `blender_cup` | 本机 Blender 画简单陶瓷杯并渲染；脚本见 `blender_cup.py` |
 | `blender_watermelon.json5` | `blender_watermelon` | 本机 Blender 画西瓜并渲染；脚本见 `blender_watermelon.py` |

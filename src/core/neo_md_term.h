@@ -13,6 +13,10 @@ extern "C" {
  * 成功返回 0；解析失败返回非 0（调用方应回退为原样输出）。 */
 int neo_md_term_render(const char *md, size_t len, FILE *out, int use_color);
 
+/* 把助手回复排成「结果 / 总结」两段，并给条目、键值、路径上色。
+ * 没有这两段、但正文像 Markdown 时，转去 neo_md_term_render。成功返回 0。 */
+int neo_term_print_reply(const char *data, size_t len, FILE *out, int use_color);
+
 #ifdef __cplusplus
 }
 #endif

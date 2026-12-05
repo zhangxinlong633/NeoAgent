@@ -2,11 +2,10 @@
 #define NEO_CAPABILITY_MATRIX_H
 
 /*
- * 能力矩阵（Capability Matrix）：可发现的能力行表。
- * builtin / commands / MCP 共用同一套 name，供 tool loop、DAG type:tool、neo plan 使用。
- * MCP 只是往本表灌行的 loader，不是平行工具系统。产品三角：DAG ∥ 矩阵 ∥ Policy — 见 AGENTS.md。
- *
- * Capability Matrix: discoverable rows shared by agent loop, DAG, and neo plan.
+ * 能力矩阵是能力张量按「名称」摊平后的视图。
+ * 张量轴是 domain × effect × place，再加 cost 决定同一格里先用谁。
+ * builtin / commands / MCP 仍共用 name，供 tool loop、DAG、neo plan 分发。
+ * 对外配置键仍是 capability_matrix。见 AGENTS.md。
  */
 
 #include "config.h"
@@ -86,7 +85,9 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
 /* 单轮 tool_calls 过多时打 stderr 截断警告；返回是否已警告。 */
 int capability_warn_tool_truncation(size_t n_calls, int max_per_turn, FILE *err);
 
-/* 追加一行 MCP 来源能力；name 须已规范化（如 mcp_server_tool）。重名则跳过。 */
+/* 某一格失败时，从现有矩阵里挑相邻格，供本轮继续调用。不发明矩阵外的工具。 */
+int capability_tensor_expand(const capability_matrix_t *m, const char *failed_name, char *out,
+                             size_t out_sz);
 int capability_matrix_add_mcp(capability_matrix_t *m, const char *name, const char *description,
                               const char *parameters_json, const char *mcp_server,
                               const char *mcp_tool);

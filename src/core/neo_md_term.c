@@ -18,7 +18,13 @@
 #define NEO_MD_STRIKE NEO_MD_CSI "9m"
 #define NEO_MD_CYAN NEO_MD_CSI "36m"
 #define NEO_MD_YELLOW NEO_MD_CSI "33m"
+#define NEO_MD_GREEN NEO_MD_CSI "32m"
+#define NEO_MD_MAGENTA NEO_MD_CSI "35m"
 #define NEO_MD_BLUE NEO_MD_CSI "34m"
+#define NEO_MD_BRI_GREEN NEO_MD_CSI "92m"
+#define NEO_MD_BRI_YELLOW NEO_MD_CSI "93m"
+#define NEO_MD_BRI_CYAN NEO_MD_CSI "96m"
+#define NEO_MD_BRI_MAGENTA NEO_MD_CSI "95m"
 
 typedef struct {
   FILE *out;
@@ -95,10 +101,14 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
       }
     }
     if (d < 16 && c->ol_stack[d] > 0) {
+      neo_md_style(c, NEO_MD_BRI_YELLOW);
       fprintf(c->out, "%d. ", c->ol_stack[d]);
+      neo_md_reset(c);
       c->ol_stack[d]++;
     } else {
+      neo_md_style(c, NEO_MD_BRI_MAGENTA);
       neo_md_puts(c, "• ");
+      neo_md_reset(c);
     }
     break;
   }
@@ -112,14 +122,16 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
     int level = h ? (int)h->level : 1;
     neo_md_puts(c, "\n");
     neo_md_style(c, NEO_MD_BOLD);
-    if (level <= 1) neo_md_style(c, NEO_MD_YELLOW);
-    else if (level == 2) neo_md_style(c, NEO_MD_BLUE);
+    if (level <= 1) neo_md_style(c, NEO_MD_BRI_YELLOW);
+    else if (level == 2) neo_md_style(c, NEO_MD_BRI_CYAN);
+    else neo_md_style(c, NEO_MD_BLUE);
     break;
   }
   case MD_BLOCK_CODE:
     c->in_code = 1;
     neo_md_puts(c, "\n");
     neo_md_style(c, NEO_MD_DIM);
+    neo_md_style(c, NEO_MD_BRI_GREEN);
     break;
   case MD_BLOCK_P:
     break;
@@ -138,7 +150,10 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
   case MD_BLOCK_TH:
   case MD_BLOCK_TD:
     if (c->table_col > 0) neo_md_puts(c, " │ ");
-    if (type == MD_BLOCK_TH) neo_md_style(c, NEO_MD_BOLD);
+    if (type == MD_BLOCK_TH) {
+      neo_md_style(c, NEO_MD_BOLD);
+      neo_md_style(c, NEO_MD_BRI_CYAN);
+    }
     c->cell_open = 1;
     c->table_col++;
     break;
@@ -211,6 +226,7 @@ static int enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
     break;
   case MD_SPAN_STRONG:
     neo_md_style(c, NEO_MD_BOLD);
+    neo_md_style(c, NEO_MD_CSI "97m");
     break;
   case MD_SPAN_A:
     neo_md_style(c, NEO_MD_UNDER);
@@ -220,7 +236,7 @@ static int enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
     neo_md_puts(c, "[img:");
     break;
   case MD_SPAN_CODE:
-    neo_md_style(c, NEO_MD_CYAN);
+    neo_md_style(c, NEO_MD_BRI_GREEN);
     break;
   case MD_SPAN_DEL:
     neo_md_style(c, NEO_MD_STRIKE);
@@ -310,6 +326,224 @@ int neo_md_term_render(const char *md, size_t len, FILE *out, int use_color) {
 
   rc = md_parse(md, (MD_SIZE)len, &parser, &ctx);
   if (rc != 0) return rc;
+  fflush(out);
+  return 0;
+}
+
+/* 去掉行首尾空白，判断是不是「结果」或「总结」标题行。返回 1 / 2，否则 0。 */
+static int reply_heading_kind(const char *s, size_t n) {
+  while (n && (*s == ' ' || *s == '\t')) {
+    s++;
+    n--;
+  }
+  while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) n--;
+  if (n == 6 && memcmp(s, "结果", 6) == 0) return 1;
+  if (n == 6 && memcmp(s, "总结", 6) == 0) return 2;
+  return 0;
+}
+
+static int reply_has_heading(const char *s, size_t n) {
+  const char *p = s;
+  const char *end = s + n;
+  while (p < end) {
+    const char *nl = memchr(p, '\n', (size_t)(end - p));
+    size_t ln = nl ? (size_t)(nl - p) : (size_t)(end - p);
+    if (reply_heading_kind(p, ln)) return 1;
+    if (!nl) break;
+    p = nl + 1;
+  }
+  return 0;
+}
+
+static int reply_looks_like_md(const char *s, size_t n) {
+  const char *p = s;
+  const char *end = s + n;
+  while (p < end) {
+    const char *nl = memchr(p, '\n', (size_t)(end - p));
+    const char *line = p;
+    size_t ln = nl ? (size_t)(nl - p) : (size_t)(end - p);
+    size_t i = 0;
+    while (i < ln && (line[i] == ' ' || line[i] == '\t')) i++;
+    if (i < ln && line[i] == '#') return 1;
+    if (i + 2 < ln && line[i] >= '0' && line[i] <= '9') {
+      size_t j = i;
+      while (j < ln && line[j] >= '0' && line[j] <= '9') j++;
+      if (j + 1 < ln && line[j] == '.' && line[j + 1] == ' ') return 1;
+    }
+    if (!nl) break;
+    p = nl + 1;
+  }
+  for (p = s; p + 2 < end; p++) {
+    if (p[0] == '`' && p[1] == '`' && p[2] == '`') return 1;
+    if (p[0] == '*' && p[1] == '*') return 1;
+    if (p[0] == '\n' && p[1] == '|') return 1;
+  }
+  return 0;
+}
+
+/* 正文里的键、路径、反引号代码用不同颜色。UTF-8 其它字节原样写出。 */
+static void reply_paint_span(FILE *out, const char *s, size_t n, int color) {
+  size_t i = 0;
+  if (!color) {
+    if (n) fwrite(s, 1, n, out);
+    return;
+  }
+  while (i < n) {
+    unsigned char c = (unsigned char)s[i];
+    if (c == '`' ) {
+      size_t j = i + 1;
+      while (j < n && s[j] != '`') j++;
+      if (j < n) {
+        fputs("\033[92m", out);
+        fwrite(s + i, 1, j - i + 1, out);
+        fputs("\033[0m", out);
+        i = j + 1;
+        continue;
+      }
+    }
+    if (c == '/' || (c == '.' && i + 1 < n && s[i + 1] == '/')) {
+      size_t j = i;
+      while (j < n && s[j] != ' ' && s[j] != '\t' && (unsigned char)s[j] < 0x80) j++;
+      if (j > i + 1) {
+        fputs("\033[4;96m", out);
+        fwrite(s + i, 1, j - i, out);
+        fputs("\033[0m", out);
+        i = j;
+        continue;
+      }
+    }
+    if (c >= '0' && c <= '9') {
+      size_t j = i;
+      while (j < n && ((s[j] >= '0' && s[j] <= '9') || s[j] == '.' || s[j] == '%' || s[j] == '-'))
+        j++;
+      fputs("\033[93m", out);
+      fwrite(s + i, 1, j - i, out);
+      fputs("\033[0m", out);
+      i = j;
+      continue;
+    }
+    if (c >= 0x80) {
+      int need = 1;
+      if ((c & 0xe0) == 0xc0) need = 2;
+      else if ((c & 0xf0) == 0xe0) need = 3;
+      else if ((c & 0xf8) == 0xf0) need = 4;
+      if (i + (size_t)need > n) need = 1;
+      fwrite(s + i, 1, (size_t)need, out);
+      i += (size_t)need;
+      continue;
+    }
+    fputc(s[i], out);
+    i++;
+  }
+}
+
+static void reply_paint_line(FILE *out, const char *s, size_t n, int color, int section) {
+  size_t colon = 0;
+  int kv = 0;
+  while (n && (*s == ' ' || *s == '\t')) {
+    s++;
+    n--;
+  }
+  while (n && (s[n - 1] == ' ' || s[n - 1] == '\r' || s[n - 1] == '\t')) n--;
+  fputs("  ", out);
+  if (section == 2 && color) fputs("\033[93m", out);
+  if (n >= 2 && (s[0] == '-' || s[0] == '*') && s[1] == ' ') {
+    if (color) fputs("\033[95m•\033[0m ", out);
+    else fputs("• ", out);
+    reply_paint_span(out, s + 2, n - 2, color && section != 2);
+    if (section == 2 && color) fputs("\033[0m", out);
+    fputc('\n', out);
+    return;
+  }
+  for (colon = 0; colon + 2 < n; colon++) {
+    if (s[colon] == ':' && s[colon + 1] == ' ' && colon > 0 && colon <= 32) {
+      kv = 1;
+      break;
+    }
+    if (colon + 4 < n && (unsigned char)s[colon] == 0xef && (unsigned char)s[colon + 1] == 0xbc &&
+        (unsigned char)s[colon + 2] == 0x9a && colon > 0 && colon <= 32) {
+      kv = 2;
+      break;
+    }
+  }
+  if (kv && section != 2) {
+    if (color) fputs("\033[96m", out);
+    fwrite(s, 1, colon, out);
+    if (color) fputs("\033[0m", out);
+    if (kv == 1) {
+      fputs(": ", out);
+      reply_paint_span(out, s + colon + 2, n - colon - 2, color);
+    } else {
+      fwrite(s + colon, 1, 3, out);
+      reply_paint_span(out, s + colon + 3, n - colon - 3, color);
+    }
+  } else {
+    reply_paint_span(out, s, n, color && section != 2);
+  }
+  if (section == 2 && color) fputs("\033[0m", out);
+  fputc('\n', out);
+}
+
+/* 一段正文里若有 Markdown，交给 md4c；否则按行上色。 */
+static void reply_emit_body(FILE *out, const char *body, size_t n, int color, int section) {
+  const char *p;
+  const char *end;
+  if (!body || n == 0) return;
+  while (n && (body[n - 1] == '\n' || body[n - 1] == '\r')) n--;
+  if (n == 0) return;
+  if (reply_looks_like_md(body, n)) {
+    if (neo_md_term_render(body, n, out, color) == 0) return;
+  }
+  p = body;
+  end = body + n;
+  while (p < end) {
+    const char *nl = memchr(p, '\n', (size_t)(end - p));
+    size_t ln = nl ? (size_t)(nl - p) : (size_t)(end - p);
+    if (ln > 0) reply_paint_line(out, p, ln, color, section);
+    else fputc('\n', out);
+    if (!nl) break;
+    p = nl + 1;
+  }
+}
+
+int neo_term_print_reply(const char *data, size_t len, FILE *out, int use_color) {
+  const char *p;
+  const char *end;
+  char *body;
+  size_t bn = 0;
+  int section = 0;
+  if (!data || !out) return -1;
+  if (len == 0) return 0;
+  if (!reply_has_heading(data, len) && reply_looks_like_md(data, len))
+    return neo_md_term_render(data, len, out, use_color);
+  body = malloc(len + 2);
+  if (!body) return -1;
+  p = data;
+  end = data + len;
+  while (p < end) {
+    const char *nl = memchr(p, '\n', (size_t)(end - p));
+    size_t n = nl ? (size_t)(nl - p) : (size_t)(end - p);
+    int kind = reply_heading_kind(p, n);
+    if (kind == 2) {
+      /* 总结段整段丢掉，连同收尾那一句。 */
+      reply_emit_body(out, body, bn, use_color, section);
+      bn = 0;
+      section = 2;
+    } else if (kind) {
+      reply_emit_body(out, body, bn, use_color, section);
+      bn = 0;
+      if (section) fputc('\n', out);
+      section = kind;
+    } else if (section != 2) {
+      if (n) memcpy(body + bn, p, n);
+      bn += n;
+      body[bn++] = '\n';
+    }
+    if (!nl) break;
+    p = nl + 1;
+  }
+  reply_emit_body(out, body, bn, use_color, section);
+  free(body);
   fflush(out);
   return 0;
 }

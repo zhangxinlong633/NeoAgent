@@ -71,21 +71,44 @@ static int neo_buf_append(NeoBuf *b, const char *frag, size_t n) {
 }
 
 static void neo_json_escape(const char *in, NeoBuf *b) {
+  const unsigned char *p;
   if (!in) return;
-  for (; *in; in++) {
-    char esc[8];
-    const char *e = NULL;
-    if (*in == '\\' || *in == '"' || *in == '\n' || *in == '\r' || *in == '\t') {
-      esc[0] = '\\';
-      esc[1] = (*in == '\n') ? 'n' : (*in == '\r') ? 'r' : (*in == '\t') ? 't' : *in;
-      esc[2] = '\0';
-      e = esc;
+  p = (const unsigned char *)in;
+  while (*p) {
+    int n = 1;
+    unsigned char c = p[0];
+    /* 残缺 UTF-8 不写入 JSON，避免网关报 invalid unicode code point。 */
+    if (c < 0x80) {
+      n = 1;
+    } else if ((c & 0xe0) == 0xc0 && p[1] && (p[1] & 0xc0) == 0x80 && c >= 0xc2) {
+      n = 2;
+    } else if ((c & 0xf0) == 0xe0 && p[1] && p[2] && (p[1] & 0xc0) == 0x80 && (p[2] & 0xc0) == 0x80) {
+      n = 3;
+    } else if ((c & 0xf8) == 0xf0 && c <= 0xf4 && p[1] && p[2] && p[3] &&
+               (p[1] & 0xc0) == 0x80 && (p[2] & 0xc0) == 0x80 && (p[3] & 0xc0) == 0x80) {
+      n = 4;
     } else {
-      esc[0] = *in;
-      esc[1] = '\0';
-      e = esc;
+      p++;
+      continue;
     }
-    neo_buf_append(b, e, strlen(e));
+    if (n == 1) {
+      char esc[8];
+      if (c == '\\' || c == '"' || c == '\n' || c == '\r' || c == '\t') {
+        esc[0] = '\\';
+        esc[1] = (c == '\n') ? 'n' : (c == '\r') ? 'r' : (c == '\t') ? 't' : (char)c;
+        esc[2] = '\0';
+        neo_buf_append(b, esc, 2);
+      } else if (c < 0x20) {
+        snprintf(esc, sizeof(esc), "\\u%04x", c);
+        neo_buf_append(b, esc, 0);
+      } else {
+        esc[0] = (char)c;
+        neo_buf_append(b, esc, 1);
+      }
+    } else {
+      neo_buf_append(b, (const char *)p, (size_t)n);
+    }
+    p += n;
   }
 }
 
@@ -1268,7 +1291,7 @@ char *neo_tool_outputs_joined(void) {
 
 /* 从参数 JSON 取出最有用的一个字段，供终端一行显示。不打印文件正文。 */
 static void tool_arg_brief(const char *args, char *out, size_t n) {
-  static const char *keys[] = {"path", "source", "pattern", "name", "url", NULL};
+  static const char *keys[] = {"path", "source", "symbol", "pattern", "name", "url", NULL};
   int k;
   if (!out || n == 0) return;
   out[0] = '\0';
@@ -1298,12 +1321,45 @@ static void tool_arg_brief(const char *args, char *out, size_t n) {
   }
 }
 
+static int tool_stderr_color_ok(void) {
+  const char *t = getenv("TERM");
+  const char *nc = getenv("NO_COLOR");
+  if (nc && nc[0]) return 0;
+  if (!t || !t[0] || strcmp(t, "dumb") == 0) return 0;
+#if defined(__APPLE__) || defined(__linux__)
+  return isatty(STDERR_FILENO);
+#else
+  return 0;
+#endif
+}
+
+static const char *tool_line_color(const char *name) {
+  if (!tool_stderr_color_ok() || !name) return "";
+  if (strcmp(name, "read_file") == 0 || strcmp(name, "list_dir") == 0 ||
+      strcmp(name, "grep") == 0 || strcmp(name, "glob") == 0 || strcmp(name, "stat") == 0)
+    return "\033[34m";
+  if (strcmp(name, "write_file") == 0 || strcmp(name, "append_file") == 0 ||
+      strcmp(name, "edit_file") == 0 || strcmp(name, "mkdir") == 0)
+    return "\033[33m";
+  if (strcmp(name, "stock_brief") == 0 || strcmp(name, "weather_wttr") == 0 ||
+      strcmp(name, "http_get") == 0)
+    return "\033[36m";
+  if (strcmp(name, "cc_build_run") == 0 || strcmp(name, "run_command") == 0)
+    return "\033[35m";
+  return "\033[32m";
+}
+
 static void tool_log_line(const char *name, const char *args) {
   char brief[160];
   char line[220];
+  const char *color = tool_line_color(name);
   tool_arg_brief(args, brief, sizeof(brief));
   snprintf(line, sizeof(line), "%s%s%s", name ? name : "?", brief[0] ? " " : "", brief);
-  fprintf(stderr, "neo tool: %s\n", line);
+  if (color[0])
+    fprintf(stderr, "%sneo tool: %s\033[0m\033[2m%s%s\033[0m\n", color, name ? name : "?",
+            brief[0] ? " " : "", brief);
+  else
+    fprintf(stderr, "neo tool: %s\n", line);
   if (g_tool_trace_n < NEO_TOOL_TRACE_MAX) {
     g_tool_trace[g_tool_trace_n] = strdup(line);
     g_tool_out[g_tool_trace_n] = NULL;
@@ -1514,6 +1570,31 @@ int neo_dispatch_tool(const agent_config_t *conf, const char *root_real,
   return 0;
 }
 
+/* 工具失败时不结束本轮：把现有矩阵里的下一格附在结果上，让模型继续做完。 */
+static char *tensor_continue(const agent_config_t *conf, const char *tool, const char *body) {
+  capability_matrix_t mx;
+  char hint[640];
+  char *out;
+  size_t blen, hlen, cap;
+  hint[0] = '\0';
+  capability_matrix_init(&mx);
+  if (conf && capability_matrix_build_from_config(&mx, conf) == 0)
+    capability_tensor_expand(&mx, tool ? tool : "", hint, sizeof(hint));
+  capability_matrix_free(&mx);
+  blen = body ? strlen(body) : 0;
+  hlen = strlen(hint);
+  cap = blen + hlen + 2;
+  out = malloc(cap);
+  if (!out) return NULL;
+  if (blen && hlen)
+    snprintf(out, cap, "%s\n%s", body, hint);
+  else if (hlen)
+    snprintf(out, cap, "%s", hint);
+  else
+    snprintf(out, cap, "%s", body ? body : "ERROR: tool failed");
+  return out;
+}
+
 int agent_run_with_tools(
   const agent_config_t *conf,
   const char *system_prompt,
@@ -1675,16 +1756,15 @@ int agent_run_with_tools(
         for (ci = 0; ci < ncalls; ci++) {
           char *tout = NULL;
           size_t tlen = 0;
-          /* 与 DAG 共用分发：审批、运行记录、大结果卸载都在 neo_dispatch_tool。 */
-          if (neo_dispatch_tool(conf, root_real, calls[ci].name ? calls[ci].name : "",
-                                calls[ci].arguments ? calls[ci].arguments : "{}", &tout, &tlen,
-                                0) != 0) {
+          int failed;
+          /* 失败不终止本轮。把张量下一格附在工具结果里，让模型接着做完。 */
+          failed = neo_dispatch_tool(conf, root_real, calls[ci].name ? calls[ci].name : "",
+                                     calls[ci].arguments ? calls[ci].arguments : "{}", &tout, &tlen,
+                                     0) != 0;
+          if (failed || (tout && strncmp(tout, "ERROR:", 6) == 0)) {
+            char *more = tensor_continue(conf, calls[ci].name, failed ? "ERROR: tool failed" : tout);
             free(tout);
-            neo_tool_calls_free(calls, ncalls);
-            neo_buf_free(&tres);
-            neo_buf_free(&body);
-            neo_buf_free(&hist);
-            return -1;
+            tout = more ? more : strdup("ERROR: tool failed");
           }
           neo_buf_append(&hist, ",{\"role\":\"tool\",\"tool_call_id\":\"", 0);
           neo_json_escape(calls[ci].id, &hist);

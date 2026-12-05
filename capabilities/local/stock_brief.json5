@@ -1,0 +1,27 @@
+{
+  name: "stock_brief",
+  description: "Fetch the latest public quote for A-share indices, one 6-digit A-share code, or US indices (Nasdaq, Dow, S&P). States whether tomorrow is a weekend. Does not forecast prices.",
+  when: [
+    "User asks about 股票, 行情, 大盘, 上证, 深证, 创业板, 纳斯达克, Nasdaq, 道琼斯, 标普, or a 6-digit A-share code",
+    "User asks what the market looks like today or tomorrow, including US indices",
+  ],
+  when_not: [
+    "Price forecasts, buy or sell advice, or non-A-share markets",
+    "General web pages (use http_get only when that host is allowlisted)",
+  ],
+  tags: ["market", "quote", "local"],
+  outcome: "A short quote table plus whether tomorrow is a weekend. Not a prediction.",
+  argv: ["./scripts/tools/stock_brief.sh"],
+  timeout_sec: 20,
+  max_output_bytes: 4096,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      symbol: {
+        type: "string",
+        description: "Optional. 上证, 深证, 创业板, 纳斯达克, 道琼斯, 标普, or a 6-digit A-share code. Omit for the three A-share indices.",
+      },
+    },
+  },
+}

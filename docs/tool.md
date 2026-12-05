@@ -1,6 +1,6 @@
 # Neo 工具与能力矩阵（Capability Matrix）
 
-Neo 在配置中启用 `capability_matrix` 后，会构建一张 **Capability Matrix（能力矩阵）**：行是能力（builtin / `commands` / MCP），列是契约（schema、副作用、来源等）。`./neo "…"` 的 tool loop、workflow `type: tool`、以及 `neo plan` 的允许工具名，都共用这张表。顶层键名优先 **`capability_matrix`**；旧键 **`tools`** 仍可读（stderr 提示改名）。
+Neo 在配置中启用 `capability_matrix` 后，会构建一张 **能力张量** 的名称视图，配置键仍叫 **Capability Matrix**。每一行是一个可执行能力（builtin / `commands` / MCP）。选型轴是 **domain × effect × place**，同一格里 **cost** 更小的本地能力优先。某一格失败时，对话循环不结束：在已经登记的行里沿同领域、更高 cost 或相邻领域挑下一格，把名字交回模型继续调用。不在矩阵外另起一套工具。`./neo "…"` 的 tool loop、workflow `type: tool`、以及 `neo plan` 的允许工具名，都按这张表的 `name` 分发。顶层键名优先 **`capability_matrix`**；旧键 **`tools`** 仍可读（stderr 提示改名）。
 
 当前内置能力：`read_file`、`write_file`、`append_file`、`edit_file`、`list_dir`、`stat`、`grep`、`glob`、`mkdir`；可选 `http_get`（需 `http_fetch_enabled` + `http_allow_hosts`）、`run_command`（需 `shell_enabled`）。
 
@@ -105,7 +105,7 @@ capabilities/
   proposed/            # propose_capability 草稿；默认不加载
 ```
 
-- **`propose_capability`**：仅当配置了 `directory` 时出现在矩阵中。把新能力写到 `proposed/`，**当轮不生效**；移到已列入 `load` 的场景子目录（如 `local/`）并重启 `neo` 后可用。
+- **`propose_capability`**：仅当配置了 `directory` 时出现在矩阵中。草稿写到 `proposed/`。若 `argv[0]` 已经是 `scripts/tools/` 下的脚本，**本进程立刻可调用**；否则仍要先放好脚本。下次启动要保留该能力，再把它移入 `local/` 等已加载目录。
 - 场景目录内若存在 **`enabled.json5`**（`{ load: ["cap_name", ...] }`），则只装载名单中的能力定义；文件名茎须与能力 `name` 一致。用于 `unix/` 这类「百余定义、只启用二三十个」的包。
 - 内联 `commands` 与目录加载可并存；重名会报错。
 - 场景分层与应用定位见 [`applications.md`](applications.md)；目录契约见 [`capabilities/README.md`](../capabilities/README.md)。

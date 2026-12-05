@@ -141,10 +141,26 @@ static void dag_action_phrase(const dag_step_t *st, char *buf, size_t n) {
 
 static void dag_say(const dag_step_t *st, const char *mark) {
   char phrase[240];
+  int color = 0;
   dag_action_phrase(st, phrase, sizeof(phrase));
   g_dag_step_n++;
-  fprintf(stderr, "[%d] %s\n", g_dag_step_n, phrase);
-  if (mark && mark[0] && strcmp(mark, "完成") != 0) fprintf(stderr, "    %s\n", mark);
+#if defined(__APPLE__) || defined(__linux__)
+  {
+    const char *term = getenv("TERM");
+    const char *nc = getenv("NO_COLOR");
+    color = isatty(STDERR_FILENO) && term && term[0] && strcmp(term, "dumb") != 0 && !(nc && nc[0]);
+  }
+#endif
+  if (color)
+    fprintf(stderr, "\033[1;96m[%d]\033[0m \033[97m%s\033[0m\n", g_dag_step_n, phrase);
+  else
+    fprintf(stderr, "[%d] %s\n", g_dag_step_n, phrase);
+  if (mark && mark[0] && strcmp(mark, "完成") != 0) {
+    if (color)
+      fprintf(stderr, "    \033[33m%s\033[0m\n", mark);
+    else
+      fprintf(stderr, "    %s\n", mark);
+  }
   fflush(stderr);
 }
 
