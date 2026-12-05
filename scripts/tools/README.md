@@ -7,6 +7,8 @@
 | `echo-args.sh` | 演示 `pass_args` / `NEO_TOOL_ARGS` |
 | `unix-exec.sh` | Unix 能力包参数封装（相对路径沙箱） |
 | `weather-wttr.sh` | 按城市查 wttr.in 当前天气（供 `weather_wttr`） |
+| `weather_forecast_tomorrow.sh` | 按城市查 wttr.in 明天预报（供 `weather_forecast_tomorrow`） |
+| `nyc_weather_forecast.py` | 查纽约明天的 NWS 预报（供 `nyc_weather_forecast`） |
 | `cc_build_run.sh` | 编译并运行工作区内 `.c` 源文件（供 `cc_build_run`） |
 | `stock_brief.sh` | 查 A 股指数或 6 位代码的最近公开报价（供 `stock_brief`，不预测价格） |
 | `gen-unix-pack.py` | 重新生成 `capabilities/unix/` 定义与 `CATALOG.md` |

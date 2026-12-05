@@ -1,0 +1,27 @@
+{
+  name: "nyc_weather_forecast",
+  description: "Fetch tomorrow's National Weather Service forecast for New York City.",
+  when: [
+    "User asks for New York City or 纽约 tomorrow weather from the NWS",
+  ],
+  when_not: [
+    "Any city other than New York City (use weather_forecast_tomorrow)",
+    "Current conditions only (use weather_wttr)",
+  ],
+  tags: ["weather", "local", "http", "nyc"],
+  outcome: "A short NWS daytime period for New York City, with temperature and wind.",
+  requires: [],
+  argv: ["./scripts/tools/nyc_weather_forecast.py"],
+  timeout_sec: 25,
+  max_output_bytes: 4096,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      question: {
+        type: "string",
+        description: "Original user question",
+      },
+    },
+  },
+}

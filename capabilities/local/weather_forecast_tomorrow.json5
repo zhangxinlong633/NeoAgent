@@ -1,0 +1,32 @@
+{
+  name: "weather_forecast_tomorrow",
+  description: "Fetch tomorrow's forecast for a city via wttr.in: midday description plus min and max °C.",
+  when: [
+    "User asks for tomorrow's weather, 明天天气, or 明日预报 for a city or place",
+    "Need a live forecast rather than today's conditions",
+  ],
+  when_not: [
+    "Current conditions only (use weather_wttr)",
+    "Historical climate or a forecast beyond tomorrow",
+  ],
+  tags: ["weather", "local", "http"],
+  outcome: "One line like: 北京 明天: Sunny 5~15°C",
+  requires: [],
+  argv: ["./scripts/tools/weather_forecast_tomorrow.sh"],
+  timeout_sec: 25,
+  max_output_bytes: 2048,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      city: {
+        type: "string",
+        description: "City or place name, e.g. Beijing, 纽约, New York",
+      },
+      question: {
+        type: "string",
+        description: "Original user question when city is not a separate field",
+      },
+    },
+  },
+}
