@@ -19,4 +19,14 @@ void neo_events_emit(const char *name, int ok, long ms, const char *detail);
 /* 粗粒度毫秒时钟，供调用方算耗时（未开启事件时也可调用）。 */
 long neo_events_now_ms(void);
 
+/*
+ * 一次运行一份 JSONL（与 NEO_EVENTS 无关）。dir 为空则关闭。
+ * 不写工具参数和文件正文，只记谁、何时、哪项能力、副作用类别、成败与耗时。
+ * dag 名与步骤名由调用方设置；capability 行在分发时追加。
+ */
+void neo_run_record_begin(const char *dir, const char *dag_name);
+void neo_run_record_set_step(const char *step_id);
+void neo_run_record_capability(const char *capability, const char *effect, int ok, long ms);
+void neo_run_record_end(int ok);
+
 #endif

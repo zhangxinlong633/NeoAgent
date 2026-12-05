@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #if defined(__APPLE__) || defined(__linux__)
 #include <dirent.h>
 #include <sys/stat.h>
@@ -877,6 +878,439 @@ static int tool_mkdir(const agent_config_t *conf, const char *root_real, const c
 }
 #endif
 
+/* 精确替换。old_string 默认必须唯一，避免改错同类片段。 */
+static int tool_edit_file(const agent_config_t *conf, const char *root_real, const char *args_json,
+                          NeoBuf *result) {
+  char rel[PATH_MAX];
+  char full[PATH_MAX];
+  char *old_s = NULL;
+  char *new_s = NULL;
+  char *body = NULL;
+  long sz;
+  int replace_all = 0;
+  int hits = 0;
+  FILE *f;
+  const char *p;
+  size_t old_len, new_len, max_bytes;
+  if (extract_string_field(args_json, "path", rel, sizeof(rel)) != 0)
+    return neo_buf_append(result, "ERROR: missing path", 0);
+  old_s = malloc(256 * 1024);
+  new_s = malloc(256 * 1024);
+  if (!old_s || !new_s) {
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, "ERROR: oom", 0);
+  }
+  if (extract_string_field(args_json, "old_string", old_s, 256 * 1024) != 0 || !old_s[0]) {
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, "ERROR: missing old_string", 0);
+  }
+  if (extract_string_field(args_json, "new_string", new_s, 256 * 1024) != 0) {
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, "ERROR: missing new_string", 0);
+  }
+  extract_bool_field_opt(args_json, "replace_all", &replace_all);
+  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, "ERROR: path not allowed", 0);
+  }
+  f = fopen(full, "rb");
+  if (!f) {
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, "ERROR: cannot read file", 0);
+  }
+  if (fseek(f, 0, SEEK_END) != 0) {
+    fclose(f);
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, "ERROR: seek failed", 0);
+  }
+  sz = ftell(f);
+  max_bytes = (size_t)(conf && conf->tools.max_read_bytes > 0 ? conf->tools.max_read_bytes : 262144);
+  if (sz < 0 || (size_t)sz > max_bytes) {
+    fclose(f);
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, "ERROR: file too large to edit", 0);
+  }
+  rewind(f);
+  body = malloc((size_t)sz + 1);
+  if (!body || (sz > 0 && fread(body, 1, (size_t)sz, f) != (size_t)sz)) {
+    fclose(f);
+    free(body);
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, "ERROR: read failed", 0);
+  }
+  fclose(f);
+  body[sz] = '\0';
+  old_len = strlen(old_s);
+  for (p = body; (p = strstr(p, old_s)) != NULL; p += old_len) hits++;
+  if (hits == 0) {
+    free(body);
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, "ERROR: old_string not found", 0);
+  }
+  if (hits > 1 && !replace_all) {
+    free(body);
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, "ERROR: old_string not unique", 0);
+  }
+  {
+    char *outb;
+    size_t out_len = 0;
+    int nrep = replace_all ? hits : 1;
+    new_len = strlen(new_s);
+    outb = malloc((size_t)sz + nrep * (new_len + 1) + 1);
+    if (!outb) {
+      free(body);
+      free(old_s);
+      free(new_s);
+      return neo_buf_append(result, "ERROR: oom", 0);
+    }
+    p = body;
+    while (nrep > 0) {
+      char *hit = strstr(p, old_s);
+      size_t head;
+      if (!hit) break;
+      head = (size_t)(hit - p);
+      memcpy(outb + out_len, p, head);
+      out_len += head;
+      memcpy(outb + out_len, new_s, new_len);
+      out_len += new_len;
+      p = hit + old_len;
+      nrep--;
+      if (!replace_all) break;
+    }
+    memcpy(outb + out_len, p, strlen(p) + 1);
+    out_len += strlen(p);
+    f = fopen(full, "wb");
+    if (!f || fwrite(outb, 1, out_len, f) != out_len) {
+      if (f) fclose(f);
+      free(outb);
+      free(body);
+      free(old_s);
+      free(new_s);
+      return neo_buf_append(result, "ERROR: write failed", 0);
+    }
+    fclose(f);
+    free(outb);
+  }
+  free(body);
+  free(old_s);
+  free(new_s);
+  {
+    char msg[64];
+    snprintf(msg, sizeof(msg), "ok replacements=%d", replace_all ? hits : 1);
+    return neo_buf_append(result, msg, 0);
+  }
+}
+
+/* * 不跨目录，** 跨目录。pattern 不含 / 时只比文件名。 */
+static int glob_match(const char *pat, const char *text) {
+  if (pat[0] == '*' && pat[1] == '*') {
+    const char *rest = pat + 2;
+    if (*rest == '/') rest++;
+    if (*rest == '\0') return 1;
+    for (;;) {
+      if (glob_match(rest, text)) return 1;
+      if (*text == '\0') return 0;
+      text++;
+    }
+  }
+  if (*pat == '*') {
+    const char *rest = pat + 1;
+    for (;;) {
+      if (glob_match(rest, text)) return 1;
+      if (*text == '\0' || *text == '/') return 0;
+      text++;
+    }
+  }
+  if (*pat == '\0') return *text == '\0';
+  if (*text != '\0' && *pat == *text) return glob_match(pat + 1, text + 1);
+  return 0;
+}
+
+#if defined(__APPLE__) || defined(__linux__)
+static int glob_walk(const char *root_real, const char *rel, const char *pattern, int match_base,
+                     int depth, int cap, int *n, NeoBuf *result) {
+  char full[PATH_MAX];
+  DIR *d;
+  struct dirent *e;
+  if (depth > 16 || *n >= cap) return 0;
+  if (resolve_under_root(root_real, rel[0] ? rel : ".", full, sizeof(full)) != 0) return 0;
+  d = opendir(full);
+  if (!d) return 0;
+  while ((e = readdir(d)) != NULL && *n < cap) {
+    char child[PATH_MAX];
+    char child_full[PATH_MAX];
+    struct stat st;
+    const char *shown;
+    if (e->d_name[0] == '.' && (e->d_name[1] == '\0' || (e->d_name[1] == '.' && e->d_name[2] == '\0')))
+      continue;
+    if (strcmp(e->d_name, ".git") == 0) continue;
+    if (rel[0] == '\0' || strcmp(rel, ".") == 0)
+      snprintf(child, sizeof(child), "%s", e->d_name);
+    else if (snprintf(child, sizeof(child), "%s/%s", rel, e->d_name) >= (int)sizeof(child))
+      continue;
+    if (resolve_under_root(root_real, child, child_full, sizeof(child_full)) != 0) continue;
+    if (stat(child_full, &st) != 0) continue;
+    if (S_ISDIR(st.st_mode)) {
+      if (glob_walk(root_real, child, pattern, match_base, depth + 1, cap, n, result) != 0) {
+        closedir(d);
+        return -1;
+      }
+      continue;
+    }
+    if (!S_ISREG(st.st_mode)) continue;
+    shown = match_base ? e->d_name : child;
+    if (!glob_match(pattern, shown)) continue;
+    if (neo_buf_append(result, child, strlen(child)) != 0 || neo_buf_append(result, "\n", 1) != 0) {
+      closedir(d);
+      return -1;
+    }
+    (*n)++;
+  }
+  closedir(d);
+  return 0;
+}
+#endif
+
+static int tool_glob(const agent_config_t *conf, const char *root_real, const char *args_json,
+                     NeoBuf *result) {
+#if !defined(__APPLE__) && !defined(__linux__)
+  (void)conf;
+  (void)root_real;
+  (void)args_json;
+  return neo_buf_append(result, "ERROR: glob unsupported on this platform", 0);
+#else
+  char pattern[PATH_MAX];
+  char path[PATH_MAX];
+  int cap, n = 0, match_base;
+  if (extract_string_field(args_json, "pattern", pattern, sizeof(pattern)) != 0 || !pattern[0])
+    return neo_buf_append(result, "ERROR: missing pattern", 0);
+  if (strstr(pattern, "..")) return neo_buf_append(result, "ERROR: pattern not allowed", 0);
+  if (extract_string_field(args_json, "path", path, sizeof(path)) != 0 || !path[0])
+    snprintf(path, sizeof(path), ".");
+  match_base = strchr(pattern, '/') == NULL;
+  cap = conf && conf->tools.list_dir_max_entries > 0 ? conf->tools.list_dir_max_entries : 256;
+  if (glob_walk(root_real, path, pattern, match_base, 0, cap, &n, result) != 0)
+    return -1;
+  if (n == 0) return neo_buf_append(result, "", 0);
+  return 0;
+#endif
+}
+
+/* 长结果卸到 .neo/offload，模型只看到路径和短预览。失败结果不卸。 */
+static void maybe_offload_result(const agent_config_t *conf, const char *root_real, NeoBuf *result) {
+  char rel[PATH_MAX];
+  char full[PATH_MAX];
+  char err[128];
+  char stub[1400];
+  FILE *f;
+  static unsigned seq;
+  int limit;
+  size_t preview;
+  if (!conf || !root_real || !result || !result->s) return;
+  limit = conf->tools.offload_bytes;
+  if (limit <= 0 || (int)result->len <= limit) return;
+  if (strncmp(result->s, "ERROR:", 6) == 0 || strncmp(result->s, "OFFLOADED:", 10) == 0) return;
+#if !defined(__APPLE__) && !defined(__linux__)
+  (void)rel;
+  (void)full;
+  (void)err;
+  (void)stub;
+  (void)f;
+  (void)seq;
+  (void)preview;
+  return;
+#else
+  seq++;
+  snprintf(rel, sizeof(rel), ".neo/offload/tool-%ld-%u.txt", (long)neo_events_now_ms(), seq);
+  if (mkdir_p_under_root(root_real, ".neo/offload", err, sizeof(err)) != 0) return;
+  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) return;
+  f = fopen(full, "wb");
+  if (!f) return;
+  if (fwrite(result->s, 1, result->len, f) != result->len) {
+    fclose(f);
+    return;
+  }
+  fclose(f);
+  preview = result->len > 400 ? 400 : result->len;
+  snprintf(stub, sizeof(stub),
+           "OFFLOADED: %s\nbytes: %zu\npreview:\n%.*s%s", rel, result->len, (int)preview, result->s,
+           result->len > preview ? "\n..." : "");
+  result->len = 0;
+  if (result->s) result->s[0] = '\0';
+  neo_buf_append(result, stub, 0);
+#endif
+}
+
+/* 工具循环历史过长时，整段卸走，只把末尾一段接回请求。 */
+static void compact_tool_hist(const agent_config_t *conf, const char *root_real, NeoBuf *hist) {
+  int limit;
+  char rel[PATH_MAX];
+  char full[PATH_MAX];
+  char err[128];
+  char *tail;
+  char *cut;
+  const char *mark = "},{\"role\":\"";
+  size_t keep;
+  FILE *f;
+  static unsigned seq;
+  if (!conf || !root_real || !hist || !hist->s) return;
+  limit = conf->tools.context_chars;
+  if (limit <= 0 || (int)hist->len <= limit) return;
+#if !defined(__APPLE__) && !defined(__linux__)
+  return;
+#else
+  seq++;
+  snprintf(rel, sizeof(rel), ".neo/offload/hist-%ld-%u.txt", (long)neo_events_now_ms(), seq);
+  if (mkdir_p_under_root(root_real, ".neo/offload", err, sizeof(err)) != 0) return;
+  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) return;
+  f = fopen(full, "wb");
+  if (!f) return;
+  if (fwrite(hist->s, 1, hist->len, f) != hist->len) {
+    fclose(f);
+    return;
+  }
+  fclose(f);
+  keep = (size_t)limit / 2;
+  if (keep >= hist->len) keep = hist->len / 2;
+  cut = NULL;
+  if (hist->len > keep) {
+    char *p = hist->s + hist->len - keep;
+    for (; p + strlen(mark) < hist->s + hist->len; p++) {
+      if (memcmp(p, mark, strlen(mark)) == 0) {
+        cut = p + 1;
+        break;
+      }
+    }
+  }
+  tail = cut ? strdup(cut) : strdup("");
+  if (!tail) return;
+  hist->len = 0;
+  if (hist->s) hist->s[0] = '\0';
+  neo_buf_append(hist, ",{\"role\":\"user\",\"content\":\"Earlier tool transcript offloaded to ", 0);
+  neo_buf_append(hist, rel, 0);
+  neo_buf_append(hist, ". Continue from the latest tool results.\"}", 0);
+  if (tail[0]) neo_buf_append(hist, tail, 0);
+  free(tail);
+  fprintf(stderr, "neo: tool history compacted to %s\n", rel);
+#endif
+}
+
+#define NEO_TOOL_TRACE_MAX 48
+#define NEO_TOOL_OUTPUT_MAX 8192
+static char *g_tool_trace[NEO_TOOL_TRACE_MAX];
+static char *g_tool_out[NEO_TOOL_TRACE_MAX];
+static int g_tool_trace_n;
+
+void neo_tool_trace_reset(void) {
+  int i;
+  for (i = 0; i < g_tool_trace_n; i++) {
+    free(g_tool_trace[i]);
+    free(g_tool_out[i]);
+    g_tool_trace[i] = NULL;
+    g_tool_out[i] = NULL;
+  }
+  g_tool_trace_n = 0;
+}
+
+int neo_tool_trace_count(void) { return g_tool_trace_n; }
+
+const char *neo_tool_trace_at(int index) {
+  if (index < 0 || index >= g_tool_trace_n) return NULL;
+  return g_tool_trace[index];
+}
+
+/* 记到刚压入的那条轨迹上。超长只留前 8192，避免 -j 把整文件再吐一遍。 */
+static void tool_trace_set_last_output(const char *s, size_t n) {
+  int i = g_tool_trace_n - 1;
+  size_t keep;
+  if (i < 0) return;
+  free(g_tool_out[i]);
+  if (!s) s = "";
+  keep = n;
+  if (keep > NEO_TOOL_OUTPUT_MAX) keep = NEO_TOOL_OUTPUT_MAX;
+  g_tool_out[i] = malloc(keep + 1);
+  if (!g_tool_out[i]) return;
+  memcpy(g_tool_out[i], s, keep);
+  g_tool_out[i][keep] = '\0';
+}
+
+char *neo_tool_outputs_joined(void) {
+  size_t cap = 1, len = 0;
+  int i;
+  char *buf;
+  if (g_tool_trace_n <= 0) return NULL;
+  for (i = 0; i < g_tool_trace_n; i++) cap += (g_tool_out[i] ? strlen(g_tool_out[i]) : 0) + 2;
+  buf = malloc(cap);
+  if (!buf) return NULL;
+  buf[0] = '\0';
+  for (i = 0; i < g_tool_trace_n; i++) {
+    const char *part = g_tool_out[i] ? g_tool_out[i] : "";
+    size_t pl = strlen(part);
+    if (i && len + 1 < cap) buf[len++] = '\n';
+    if (len + pl >= cap) break;
+    memcpy(buf + len, part, pl);
+    len += pl;
+    buf[len] = '\0';
+  }
+  return buf;
+}
+
+/* 从参数 JSON 取出最有用的一个字段，供终端一行显示。不打印文件正文。 */
+static void tool_arg_brief(const char *args, char *out, size_t n) {
+  static const char *keys[] = {"path", "source", "pattern", "name", "url", NULL};
+  int k;
+  if (!out || n == 0) return;
+  out[0] = '\0';
+  if (!args) return;
+  for (k = 0; keys[k]; k++) {
+    char keyq[40];
+    const char *p;
+    size_t i = 0;
+    snprintf(keyq, sizeof(keyq), "\"%s\"", keys[k]);
+    p = strstr(args, keyq);
+    if (!p) continue;
+    p += strlen(keyq);
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == ':') p++;
+    if (*p != '"') continue;
+    p++;
+    while (*p && *p != '"' && i + 8 < n) {
+      if (*p == '\\' && p[1]) p++;
+      out[i++] = *p++;
+    }
+    out[i] = '\0';
+    if (out[0]) {
+      char labeled[200];
+      snprintf(labeled, sizeof(labeled), "%s=%s", keys[k], out);
+      snprintf(out, n, "%s", labeled);
+    }
+    return;
+  }
+}
+
+static void tool_log_line(const char *name, const char *args) {
+  char brief[160];
+  char line[220];
+  tool_arg_brief(args, brief, sizeof(brief));
+  snprintf(line, sizeof(line), "%s%s%s", name ? name : "?", brief[0] ? " " : "", brief);
+  fprintf(stderr, "neo tool: %s\n", line);
+  if (g_tool_trace_n < NEO_TOOL_TRACE_MAX) {
+    g_tool_trace[g_tool_trace_n] = strdup(line);
+    g_tool_out[g_tool_trace_n] = NULL;
+    if (g_tool_trace[g_tool_trace_n]) g_tool_trace_n++;
+  }
+}
+
 static int run_one_tool(const agent_config_t *conf, const char *root_real, NeoToolCall *tc,
                         NeoBuf *result, int timeout_override_sec) {
   int idx;
@@ -884,13 +1318,17 @@ static int run_one_tool(const agent_config_t *conf, const char *root_real, NeoTo
   size_t out_len = 0;
   result->len = 0;
   if (result->s) result->s[0] = '\0';
-  fprintf(stderr, "neo tool: %s\n", tc->name);
+  tool_log_line(tc->name, tc->arguments);
   if (strcmp(tc->name, "read_file") == 0)
     return tool_read_file(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "write_file") == 0)
     return tool_write_file(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "append_file") == 0)
     return tool_append_file(conf, root_real, tc->arguments, result);
+  if (strcmp(tc->name, "edit_file") == 0)
+    return tool_edit_file(conf, root_real, tc->arguments, result);
+  if (strcmp(tc->name, "glob") == 0)
+    return tool_glob(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "stat") == 0)
     return tool_stat_path(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "mkdir") == 0)
@@ -977,6 +1415,57 @@ static int run_one_tool(const agent_config_t *conf, const char *root_real, NeoTo
   return neo_buf_append(result, "ERROR: unknown tool", 0);
 }
 
+/* 上一次分发是否被审批拒绝。拒绝不是瞬态失败，调用方不应重试。 */
+static int g_approve_denied;
+
+int neo_approve_denied(void) { return g_approve_denied; }
+
+/* read 直接放行。其余副作用：NEO_APPROVE=1 视为已确认，否则读 stdin 一行。 */
+static const char *tool_effect_label(const char *name) {
+  if (!name) return "exec";
+  if (strcmp(name, "read_file") == 0 || strcmp(name, "list_dir") == 0 ||
+      strcmp(name, "grep") == 0 || strcmp(name, "stat") == 0 || strcmp(name, "glob") == 0)
+    return "read";
+  if (strcmp(name, "write_file") == 0 || strcmp(name, "append_file") == 0 ||
+      strcmp(name, "mkdir") == 0 || strcmp(name, "propose_capability") == 0 ||
+      strcmp(name, "memory_add") == 0 || strcmp(name, "edit_file") == 0)
+    return "write";
+  if (strcmp(name, "http_get") == 0) return "network";
+  return "exec";
+}
+
+static int approve_reply_yes(const char *line) {
+  if (!line) return 0;
+  if ((line[0] == 'y' || line[0] == 'Y') && (line[1] == '\0' || line[1] == '\n' || line[1] == '\r'))
+    return 1;
+  if ((strncmp(line, "yes", 3) == 0 || strncmp(line, "YES", 3) == 0) &&
+      (line[3] == '\0' || line[3] == '\n' || line[3] == '\r'))
+    return 1;
+  return 0;
+}
+
+/* 返回 0 放行，-1 拒绝。未开启审批或 read 不读 stdin。 */
+static int approve_side_effect(const agent_config_t *conf, const char *effect, const char *name) {
+  char line[64];
+  const char *auto_yes;
+  if (!conf || !conf->dag_runtime.approve) return 0;
+  if (!effect || strcmp(effect, "read") == 0) return 0;
+  auto_yes = getenv("NEO_APPROVE");
+  if (auto_yes && auto_yes[0] &&
+      (auto_yes[0] == '1' || strcasecmp(auto_yes, "true") == 0 || strcasecmp(auto_yes, "yes") == 0 ||
+       strcasecmp(auto_yes, "on") == 0)) {
+    fprintf(stderr, "neo: approve %s %s (NEO_APPROVE)\n", effect, name ? name : "?");
+    return 0;
+  }
+  fprintf(stderr, "neo: approve %s %s? [y/N] ", effect, name ? name : "?");
+  fflush(stderr);
+  if (!fgets(line, sizeof(line), stdin) || !approve_reply_yes(line)) {
+    fprintf(stderr, "\nneo: approve denied %s %s\n", effect, name ? name : "?");
+    return -1;
+  }
+  return 0;
+}
+
 int neo_dispatch_tool(const agent_config_t *conf, const char *root_real,
                       const char *name, const char *args_json,
                       char **out_text, size_t *out_len,
@@ -985,9 +1474,17 @@ int neo_dispatch_tool(const agent_config_t *conf, const char *root_real,
   NeoBuf result;
   int r;
   long t0;
+  const char *effect;
   if (out_text) *out_text = NULL;
   if (out_len) *out_len = 0;
+  g_approve_denied = 0;
   if (!conf || !root_real || !name || !out_text) return -1;
+  effect = tool_effect_label(name);
+  if (approve_side_effect(conf, effect, name) != 0) {
+    g_approve_denied = 1;
+    neo_run_record_capability(name, effect, 0, 0);
+    return -1;
+  }
   memset(&tc, 0, sizeof(tc));
   memset(&result, 0, sizeof(result));
   tc.name = (char *)name;
@@ -995,7 +1492,17 @@ int neo_dispatch_tool(const agent_config_t *conf, const char *root_real,
   neo_events_emit("tool_call", 1, 0, name);
   t0 = neo_events_now_ms();
   r = run_one_tool(conf, root_real, &tc, &result, timeout_override_sec);
+  if (r == 0) maybe_offload_result(conf, root_real, &result);
+  tool_trace_set_last_output(result.s, result.len);
   neo_events_emit("tool_result", r == 0, neo_events_now_ms() - t0, name);
+  {
+    /* 分发返回 0 仍可能是 EXIT:/ERROR: 文本；记录按步骤是否真正成功。 */
+    int recorded_ok = (r == 0);
+    if (recorded_ok && result.s &&
+        (strncmp(result.s, "ERROR:", 6) == 0 || strncmp(result.s, "EXIT:", 5) == 0))
+      recorded_ok = 0;
+    neo_run_record_capability(name, effect, recorded_ok, neo_events_now_ms() - t0);
+  }
   if (r != 0) {
     neo_events_emit("error", 0, 0, name);
     neo_buf_free(&result);
@@ -1026,6 +1533,7 @@ int agent_run_with_tools(
 #else
   char root_real[PATH_MAX];
   const char *root = (conf->tools.root && conf->tools.root[0]) ? conf->tools.root : ".";
+  neo_tool_trace_reset();
   if (!realpath(root, root_real)) {
     fprintf(stderr, "neo: tools.root realpath failed for %s\n", root);
     return -1;
@@ -1064,6 +1572,7 @@ int agent_run_with_tools(
   int round;
 
   for (round = 0; round < maxr; round++) {
+    if (round > 0) compact_tool_hist(conf, root_real, &hist);
     neo_buf_append(&body, hist.s ? hist.s : "", hist.len);
     neo_buf_append(&body, "],\"tools\":", 0);
     if (neo_build_tools_json(&body, conf) != 0) {
@@ -1164,15 +1673,13 @@ int agent_run_with_tools(
         }
 
         for (ci = 0; ci < ncalls; ci++) {
-          long t0;
-          int tr;
-          neo_events_emit("tool_call", 1, 0, calls[ci].name ? calls[ci].name : "?");
-          t0 = neo_events_now_ms();
-          tr = run_one_tool(conf, root_real, &calls[ci], &tres, 0);
-          neo_events_emit("tool_result", tr == 0, neo_events_now_ms() - t0,
-                          calls[ci].name ? calls[ci].name : "?");
-          if (tr != 0) {
-            neo_events_emit("error", 0, 0, calls[ci].name ? calls[ci].name : "tool");
+          char *tout = NULL;
+          size_t tlen = 0;
+          /* 与 DAG 共用分发：审批、运行记录、大结果卸载都在 neo_dispatch_tool。 */
+          if (neo_dispatch_tool(conf, root_real, calls[ci].name ? calls[ci].name : "",
+                                calls[ci].arguments ? calls[ci].arguments : "{}", &tout, &tlen,
+                                0) != 0) {
+            free(tout);
             neo_tool_calls_free(calls, ncalls);
             neo_buf_free(&tres);
             neo_buf_free(&body);
@@ -1182,10 +1689,9 @@ int agent_run_with_tools(
           neo_buf_append(&hist, ",{\"role\":\"tool\",\"tool_call_id\":\"", 0);
           neo_json_escape(calls[ci].id, &hist);
           neo_buf_append(&hist, "\",\"content\":\"", 0);
-          neo_json_escape(tres.s ? tres.s : "", &hist);
+          neo_json_escape(tout ? tout : "", &hist);
           neo_buf_append(&hist, "\"}", 0);
-          tres.len = 0;
-          if (tres.s) tres.s[0] = '\0';
+          free(tout);
         }
         neo_tool_calls_free(calls, ncalls);
         neo_buf_free(&tres);

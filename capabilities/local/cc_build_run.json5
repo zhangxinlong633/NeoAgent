@@ -1,0 +1,35 @@
+{
+  name: "cc_build_run",
+  description: "Compile a C source file under the workspace root with the local C compiler and run the resulting binary, returning its stdout/stderr and exit code.",
+  when: [
+    "User asks to write and run a C program (hello world, small snippet, exercise)",
+    "Need to verify that a .c file compiles and what it prints",
+  ],
+  when_not: [
+    "Non-C languages (use an appropriate toolchain capability instead)",
+    "Long-running servers or interactive programs that never exit",
+    "Untrusted code that must not execute on this machine",
+  ],
+  tags: ["c", "compile", "run", "local"],
+  outcome: "Prints compiler path, binary path, exit code, then the program's stdout (and stderr if any).",
+  requires: [],
+  argv: ["./scripts/tools/cc_build_run.sh"],
+  timeout_sec: 90,
+  max_output_bytes: 8192,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      source: {
+        type: "string",
+        description: "Relative path to the .c file under the workspace root, e.g. hello.c",
+      },
+      args: {
+        type: "array",
+        items: { type: "string" },
+        description: "Optional argv passed to the compiled program",
+      },
+    },
+    required: ["source"],
+  },
+}

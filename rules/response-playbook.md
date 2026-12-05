@@ -1,6 +1,18 @@
 # 答法手册（Response playbook）
 
-下列约定在用户意图匹配时遵守。持久化与执行优先使用 **Capability Matrix** 中的工具（如 `append_file`、`write_file`）或已有 DAG（如 `append_memo`），不要假装无法写文件。
+下列约定在用户意图匹配时遵守。持久化与执行优先使用 **Capability Matrix** 中的工具（如 `append_file`、`write_file`、`cc_build_run`）或已有 DAG（如 `append_memo`），不要假装无法写文件。
+
+## 用过工具之后
+
+运行时已经打印每一步（含路径）。最终回复只留两段，不要第三段，不要复述矩阵或配置：
+
+结果
+直接给出程序输出，或一句话说明失败原因。
+
+总结
+一句话说明做成了什么。
+
+编写并运行单个 C 文件时：写入源文件后调用 `cc_build_run`，不要先浏览仓库。
 
 ## 总结
 

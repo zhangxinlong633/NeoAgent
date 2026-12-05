@@ -227,6 +227,17 @@ static int neo_emit_chat_json(FILE *fp, int ok, const char *text, size_t text_le
       yyjson_mut_obj_add_strcpy(doc, neo, "role", role);
     else
       yyjson_mut_obj_add_null(doc, neo, "role");
+    {
+      yyjson_mut_val *tools = yyjson_mut_arr(doc);
+      int ti, tn = neo_tool_trace_count();
+      if (tools) {
+        for (ti = 0; ti < tn; ti++) {
+          const char *step = neo_tool_trace_at(ti);
+          if (step) yyjson_mut_arr_add_strcpy(doc, tools, step);
+        }
+        yyjson_mut_obj_add_val(doc, neo, "tools", tools);
+      }
+    }
     yyjson_mut_obj_add_val(doc, root, "neo", neo);
   }
 
@@ -899,6 +910,12 @@ int main(int argc, char **argv) {
             "Path tools are relative to capability_matrix.root (no leading /, no `..`). "
             "Command argv[0] may be relative under root or an absolute allowlisted path. "
             "http_get (when listed) is HTTPS-only with host allowlist and no redirects.\n"
+            "After tools, the final reply is only two short parts, in the user's language:\n"
+            "结果\n"
+            "(the program output or the one-line failure)\n"
+            "总结\n"
+            "(one sentence). Do not restate the tool list, the matrix, or setup instructions.\n"
+            "To compile and run one .c file, write it and call cc_build_run. Do not browse the repo first.\n"
             "### Capability Matrix\n",
             SYSTEM_MAX - strlen(system_prompt) - 1);
     capability_matrix_init(&mx);
@@ -1071,20 +1088,25 @@ int main(int argc, char **argv) {
     }
 
     if (out_json) {
+      /* 有工具时，content 是各步工具原文按序拼接，不是模型最后写的那段话。 */
+      char *joined = neo_tool_outputs_joined();
+      const char *text = joined ? joined : resp.data;
+      size_t text_len = joined ? strlen(joined) : resp.size;
       if (plan_out && plan_out[0]) {
         out_fp = fopen(plan_out, "w");
         if (!out_fp) {
           fprintf(stderr, "neo: cannot write %s\n", plan_out);
           emit_rc = -1;
         } else {
-          emit_rc = neo_emit_chat_json(out_fp, 1, resp.data, resp.size, session_write_id,
+          emit_rc = neo_emit_chat_json(out_fp, 1, text, text_len, session_write_id,
                                        role_name, model_name, NULL);
           fclose(out_fp);
         }
       } else {
-        emit_rc = neo_emit_chat_json(stdout, 1, resp.data, resp.size, session_write_id,
+        emit_rc = neo_emit_chat_json(stdout, 1, text, text_len, session_write_id,
                                      role_name, model_name, NULL);
       }
+      free(joined);
     } else if (plan_out && plan_out[0]) {
       /* 聊天 -o：只写原文到文件，不刷终端（便于脚本对接） */
       if (neo_write_reply_file(plan_out, resp.data, resp.size) != 0) {

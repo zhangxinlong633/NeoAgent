@@ -1,0 +1,59 @@
+{
+  model: {
+    base_url: "http://127.0.0.1:9",
+    name: "test",
+    api_key: "x",
+  },
+  capability_matrix: {
+    enabled: true,
+    root: ".",
+    commands: [
+      {
+        name: "govern_ok",
+        description: "Append ok once",
+        argv: ["./tests/fixtures/bin/govern_ok.sh"],
+        timeout_sec: 5,
+      },
+      {
+        name: "govern_fail_once",
+        description: "Fail once then append resumed",
+        argv: ["./tests/fixtures/bin/govern_fail_once.sh"],
+        timeout_sec: 5,
+      },
+    ],
+  },
+  dag: {
+    approve: true,
+    resume: true,
+    record_dir: "tests/fixtures/govern-runs",
+  },
+  dags: [
+    {
+      name: "govern_resume",
+      description: "First tool succeeds, second fails once",
+      steps: [
+        { id: "a", type: "tool", tool: "govern_ok", args: {} },
+        { id: "b", type: "tool", tool: "govern_fail_once", args: {} },
+      ],
+    },
+    {
+      name: "govern_read",
+      description: "Read effect must not prompt",
+      steps: [
+        { id: "r", type: "tool", tool: "stat", args: { path: "tests/fixtures/bin/govern_ok.sh" } },
+      ],
+    },
+    {
+      name: "govern_write",
+      description: "Write effect requires approval",
+      steps: [
+        {
+          id: "w",
+          type: "tool",
+          tool: "write_file",
+          args: { path: "tests/fixtures/govern-write.txt", content: "hi" },
+        },
+      ],
+    },
+  ],
+}

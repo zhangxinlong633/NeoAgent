@@ -92,6 +92,8 @@ typedef struct {
   int max_rounds;    /* tool API 最大轮次（默认 16） */
   int max_read_bytes; /* 单次 read_file 上限（默认 262144） */
   int list_dir_max_entries; /* list_dir 返回名数量上限 */
+  int offload_bytes;        /* 工具结果超过则卸到 .neo/offload；0 关闭。默认 16384 */
+  int context_chars;        /* 工具循环历史超过则卸走前半；0 关闭。默认 98304 */
   int http_fetch_enabled;   /* 0：不注册 http_get */
   char *http_allow_hosts;   /* 逗号分隔主机名白名单 */
   int http_fetch_max_bytes; /* 响应体上限 */
@@ -165,6 +167,9 @@ typedef struct {
 typedef struct {
   int on_tool_fail_llm;       /* 0：关（默认）；1：本地 retry 耗尽后问 LLM */
   int on_tool_fail_max_calls; /* 每步最多问几次；0..2，默认 1 */
+  int approve;                /* 1：write/exec/network 执行前要确认；默认 0 */
+  int resume;                 /* 1：同名 DAG 跳过检查点里已成功的步骤；默认 0 */
+  char *record_dir;           /* 非空则每次运行写一份 JSONL，并为 resume 放检查点 */
 } dag_runtime_config_t;
 
 typedef struct {

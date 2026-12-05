@@ -31,4 +31,14 @@ int neo_dispatch_tool(const agent_config_t *conf, const char *root_real,
                       char **out_text, size_t *out_len,
                       int timeout_override_sec);
 
+/* 上一次 neo_dispatch_tool 是否因副作用审批被拒绝。拒绝不重试。 */
+int neo_approve_denied(void);
+
+/* 本进程最近一轮工具轨迹，供 -j 把步骤写进 JSON。调用方在每轮对话开始时 reset。 */
+void neo_tool_trace_reset(void);
+int neo_tool_trace_count(void);
+const char *neo_tool_trace_at(int index);
+/* 各步工具原文按顺序拼接。没有工具调用时返回 NULL。调用方 free。 */
+char *neo_tool_outputs_joined(void);
+
 #endif

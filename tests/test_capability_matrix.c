@@ -82,6 +82,12 @@ static int test_build_schema_fixture(void) {
   row = capability_matrix_find(&m, "append_file");
   if (!row || row->effect != CAP_EFFECT_WRITE || row->builtin_id != CAP_BUILTIN_APPEND_FILE)
     FAIL("append_file row");
+  row = capability_matrix_find(&m, "edit_file");
+  if (!row || row->effect != CAP_EFFECT_WRITE || row->builtin_id != CAP_BUILTIN_EDIT_FILE)
+    FAIL("edit_file row");
+  row = capability_matrix_find(&m, "glob");
+  if (!row || row->effect != CAP_EFFECT_READ || row->builtin_id != CAP_BUILTIN_GLOB)
+    FAIL("glob row");
 
   if (capability_matrix_find(&m, "http_get")) FAIL("http_get should be absent");
   if (capability_matrix_find(&m, "run_command")) FAIL("run_command absent when shell off");
@@ -469,6 +475,115 @@ static int test_dispatch_builtins(void) {
   }
   free(out);
   out = NULL;
+
+  {
+    char args[512];
+    snprintf(args, sizeof(args),
+             "{\"path\":\"%s\",\"old_string\":\"%s\",\"new_string\":\"EDITED\"}", tmp_rel, mark);
+    if (neo_dispatch_tool(&conf, root, "edit_file", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "ok replacements=1")) {
+      fprintf(stderr, "FAIL: edit_file: %s\n", out ? out : "(null)");
+      free(out);
+      unlink(tmp_rel);
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    snprintf(args, sizeof(args), "{\"path\":\"%s\"}", tmp_rel);
+    if (neo_dispatch_tool(&conf, root, "read_file", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "EDITED")) {
+      fprintf(stderr, "FAIL: edit_file readback: %s\n", out ? out : "(null)");
+      free(out);
+      unlink(tmp_rel);
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+  }
+  if (neo_dispatch_tool(&conf, root, "glob",
+                        "{\"pattern\":\"_cap_matrix_tmp.txt\",\"path\":\"tests/fixtures\"}", &out,
+                        &out_len, 0) != 0 ||
+      !out || !strstr(out, "_cap_matrix_tmp.txt")) {
+    fprintf(stderr, "FAIL: glob: %s\n", out ? out : "(null)");
+    free(out);
+    unlink(tmp_rel);
+    capability_matrix_free(&m);
+    config_free(&conf);
+    return 1;
+  }
+  free(out);
+  out = NULL;
+  {
+    char args[256];
+    char big[80];
+    int saved = conf.tools.offload_bytes;
+    memset(big, 'Z', sizeof(big) - 1);
+    big[sizeof(big) - 1] = '\0';
+    snprintf(args, sizeof(args), "{\"path\":\"%s\",\"content\":\"%s\"}", tmp_rel, big);
+    conf.tools.offload_bytes = 32;
+    if (neo_dispatch_tool(&conf, root, "write_file", args, &out, &out_len, 0) != 0) {
+      fprintf(stderr, "FAIL: offload setup write\n");
+      free(out);
+      unlink(tmp_rel);
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    snprintf(args, sizeof(args), "{\"path\":\"%s\"}", tmp_rel);
+    if (neo_dispatch_tool(&conf, root, "read_file", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "OFFLOADED:")) {
+      fprintf(stderr, "FAIL: offload: %s\n", out ? out : "(null)");
+      free(out);
+      unlink(tmp_rel);
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    {
+      const char *p = strstr(out, "OFFLOADED: ");
+      char spill[PATH_MAX];
+      size_t i = 0;
+      if (p) p += strlen("OFFLOADED: ");
+      while (p && *p && *p != '\n' && i + 1 < sizeof(spill)) spill[i++] = *p++;
+      spill[i] = '\0';
+      if (spill[0]) unlink(spill);
+    }
+    free(out);
+    out = NULL;
+    conf.tools.offload_bytes = saved;
+  }
+
+  neo_tool_trace_reset();
+  {
+    char args[512];
+    char *joined;
+    snprintf(args, sizeof(args),
+             "{\"path\":\"%s\",\"content\":\"trace-body\\n\"}", tmp_rel);
+    if (neo_dispatch_tool(&conf, root, "write_file", args, &out, &out_len, 0) != 0) {
+      unlink(tmp_rel);
+      capability_matrix_free(&m);
+      config_free(&conf);
+      FAIL("trace write");
+    }
+    free(out);
+    out = NULL;
+    joined = neo_tool_outputs_joined();
+    if (!joined || !strstr(joined, "ok") || strstr(joined, "结果")) {
+      fprintf(stderr, "FAIL: joined tool output: %s\n", joined ? joined : "(null)");
+      free(joined);
+      unlink(tmp_rel);
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(joined);
+  }
 
   if (neo_dispatch_tool(&conf, root, "no_such_tool", "{}", &out, &out_len, 0) != 0) {
     unlink(tmp_rel);

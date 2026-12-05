@@ -1,0 +1,37 @@
+{
+  name: "ship_check",
+  description: "Collect UTC time, git status, and the last five commits, then write a Chinese handoff note to .neo/cases/SHIP_CHECK.md.",
+  when: [
+    "Someone asks whether this working tree is a reasonable handoff point today",
+    "Need branch dirtiness and recent subjects folded into one reviewable paragraph",
+  ],
+  when_not: [
+    "Full diff review or test execution",
+    "Raw facts only, with no model (use host_snapshot)",
+  ],
+  tags: ["ops", "git", "llm"],
+  requires: ["date_iso", "git_status_short", "git_log_five", "append_file"],
+  outcome: "One handoff paragraph appended to .neo/cases/SHIP_CHECK.md",
+  steps: [
+    { id: "clock", type: "tool", tool: "date_iso", args: {} },
+    { id: "st", type: "tool", tool: "git_status_short", args: {}, depends_on: ["clock"] },
+    { id: "log", type: "tool", tool: "git_log_five", args: {}, depends_on: ["st"] },
+    {
+      id: "note",
+      type: "llm",
+      tools: "off",
+      prompt: "你是仓库值班同事。根据下面的 UTC 时间、git status -sb、最近 5 条提交，用中文写一段交接备忘，不要标题、不要列表。必须写清：当前分支、工作区是否干净、未提交改动大概是什么性质、最近提交在做什么、现在能不能当作交接点。时间={{steps.clock}} status={{steps.st}} log={{steps.log}}",
+      depends_on: ["log"],
+    },
+    {
+      id: "save",
+      type: "tool",
+      tool: "append_file",
+      args: {
+        path: ".neo/cases/SHIP_CHECK.md",
+        content: "## {{steps.clock}}\n\n{{steps.note}}\n\n",
+      },
+      depends_on: ["note"],
+    },
+  ],
+}

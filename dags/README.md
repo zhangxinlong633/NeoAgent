@@ -26,7 +26,7 @@ Planner（`neo plan` / `neo run`）生成 catalog（含 `when` / `when_not` / `r
 | 子目录 | 职责 |
 |--------|------|
 | `baseline/` | 多步 tool→LLM 稳定编排示范 |
-| `workspace/` | 仓库旁路：读览、搜索、备忘；旗舰 SOP 为 `workspace_brief`（列目录 → LLM 简报 → 落盘 `WORKSPACE_BRIEF.md`） |
+| `workspace/` | 仓库旁路：读览、搜索、备忘；`workspace_brief` 写结构简报，`host_snapshot` / `ship_check` 写交接事实与备忘到 `.neo/cases/` |
 | `edge/` | 边缘 / 工业联锁图预留；**不**列入 `load` |
 | `proposed/` | 草稿区；当前默认不加载 |
 

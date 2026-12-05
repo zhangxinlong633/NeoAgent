@@ -116,6 +116,26 @@ dag: {
 
 与顶层 `dags: [...]` / `dag_directory` 不同：`dag` 是运行时策略对象。
 
+## 副作用审批、运行记录、续跑
+
+三项都默认**关闭**。打开后仍是单机、单用户：不是多级审批流，也不是 SIEM。
+
+```json5
+dag: {
+  approve: true,                 // write / exec / network 执行前确认；read 放行
+  record_dir: ".neo/runs",       // 每次运行一份 JSONL；禁止 ..
+  resume: true,                  // 须同时有 record_dir
+},
+```
+
+| 键 | 行为 |
+|----|------|
+| `approve` | 对话 tool loop 与 DAG `type: tool` 共用。终端读一行，`y` / `yes` 才执行。脚本可设 `NEO_APPROVE=1` 显式放行；没有回复则拒绝，并且**不重试** |
+| `record_dir` | 每次运行新建 `<目录>/<dag名>-<run_id>-<序号>.jsonl`。每行含 `user`、`dag`、`step`、`capability`、`effect`（`read`/`write`/`exec`/`network`）、`ok`、`ms`。`EXIT:` / `ERROR:` 记为失败。不记录参数和文件正文 |
+| `resume` | 同名 DAG 跳过检查点里已成功的步骤，并恢复其文本输出供 `{{prev}}` / `{{steps.id}}` 使用。整图成功后删除检查点。`loop` 只在整段成功后才算完成，中途迭代会整段重跑。带 `route` 的图会按当时的分支标签重新跳过未选支 |
+
+`read` 类 builtin（`read_file`、`list_dir`、`grep`、`stat`）在 `approve: true` 时也不询问。命令、`run_command`、`http_get`、`write_file` 以及 MCP 工具都要确认。
+
 ## 运行
 
 ```bash

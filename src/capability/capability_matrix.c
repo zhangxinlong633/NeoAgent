@@ -34,6 +34,17 @@ static const char *PARAMS_MKDIR =
 static const char *PARAMS_APPEND =
     "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},"
     "\"required\":[\"path\",\"content\"]}";
+static const char *PARAMS_EDIT =
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},"
+    "\"old_string\":{\"type\":\"string\",\"description\":\"Exact text to replace; must be unique unless replace_all\"},"
+    "\"new_string\":{\"type\":\"string\"},"
+    "\"replace_all\":{\"type\":\"boolean\",\"description\":\"Replace every occurrence (default false)\"}},"
+    "\"required\":[\"path\",\"old_string\",\"new_string\"]}";
+static const char *PARAMS_GLOB =
+    "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\","
+    "\"description\":\"Relative glob. * stays in one path segment; ** crosses directories.\"},"
+    "\"path\":{\"type\":\"string\",\"description\":\"Directory under root to search; default .\"}},"
+    "\"required\":[\"pattern\"]}";
 static const char *PARAMS_PROPOSE =
     "{\"type\":\"object\",\"properties\":{"
     "\"name\":{\"type\":\"string\",\"description\":\"Capability id (letters, digits, underscore)\"},"
@@ -218,6 +229,20 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
               PARAMS_APPEND, CAP_EFFECT_WRITE, CAP_BUILTIN_APPEND_FILE, NULL,
               "Add to end of an existing or new file.", "Do not use to overwrite whole file.",
               "fs,write", "OK or ERROR.") != 0)
+    return -1;
+  if (add_row(m, "edit_file", CAP_SRC_BUILTIN,
+              "Replace an exact snippet in a file under the workspace root.",
+              PARAMS_EDIT, CAP_EFFECT_WRITE, CAP_BUILTIN_EDIT_FILE, NULL,
+              "Change part of an existing file without rewriting the whole body.",
+              "Do not use when old_string is not unique, or to create a new file from scratch.",
+              "fs,write,code", "OK with replacement count, or ERROR.") != 0)
+    return -1;
+  if (add_row(m, "glob", CAP_SRC_BUILTIN,
+              "List files under the workspace root whose relative path matches a glob.",
+              PARAMS_GLOB, CAP_EFFECT_READ, CAP_BUILTIN_GLOB, NULL,
+              "Find files by name or relative path pattern.",
+              "Do not use to search file contents (grep) or to list one directory (list_dir).",
+              "fs,search,code", "Newline-separated relative paths.") != 0)
     return -1;
 
   if (conf->tools.directory && conf->tools.directory[0]) {

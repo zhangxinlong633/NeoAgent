@@ -67,6 +67,7 @@ clean:
 		tests/test_dag_template \
 		tests/test_dag_runner \
 		tests/test_dag_on_fail \
+		tests/test_dag_govern \
 		tests/test_plan_extract \
 		tests/test_capability_matrix \
 		tests/test_neo_embed \
@@ -121,6 +122,10 @@ TEST_DAG_ON_FAIL = tests/test_dag_on_fail
 $(TEST_DAG_ON_FAIL): tests/test_dag_on_fail.c $(TEST_DAG_SRCS)
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_dag_on_fail.c $(TEST_DAG_SRCS) $(LDFLAGS)
 
+TEST_DAG_GOVERN = tests/test_dag_govern
+$(TEST_DAG_GOVERN): tests/test_dag_govern.c $(TEST_DAG_SRCS)
+	$(CC) $(TEST_CFLAGS) -o $@ tests/test_dag_govern.c $(TEST_DAG_SRCS) $(LDFLAGS)
+
 TEST_PLAN = tests/test_plan_extract
 $(TEST_PLAN): tests/test_plan_extract.c src/dag/plan.c $(TEST_DAG_SRCS)
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_plan_extract.c src/dag/plan.c $(TEST_DAG_SRCS) $(LDFLAGS)
@@ -164,7 +169,7 @@ $(TEST_CONFIG_ROLES): tests/test_config_roles.c src/core/config.c src/capability
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_config_roles.c src/core/config.c \
 		src/capability/capability_dir.c src/dag/dag_dir.c src/vendor/yyjson.c
 
-test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TEST_DAG_TMPL) $(TEST_DAG_DAG) $(TEST_DAG_ON_FAIL) $(TEST_PLAN) $(TEST_CAP_MATRIX) $(TEST_NEO_EVENTS) $(TEST_NEO_EMBED) $(TEST_NEO_MEMORY) $(TEST_NEO_MD) $(TEST_NEO_SESSION) $(TEST_CONFIG_ROLES) neo
+test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TEST_DAG_TMPL) $(TEST_DAG_DAG) $(TEST_DAG_ON_FAIL) $(TEST_DAG_GOVERN) $(TEST_PLAN) $(TEST_CAP_MATRIX) $(TEST_NEO_EVENTS) $(TEST_NEO_EMBED) $(TEST_NEO_MEMORY) $(TEST_NEO_MD) $(TEST_NEO_SESSION) $(TEST_CONFIG_ROLES) neo
 	./$(TEST_PARSE_CMD)
 	./$(TEST_CMD_EXEC)
 	./$(TEST_PARSE_DAG)
@@ -172,6 +177,7 @@ test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TE
 	./$(TEST_DAG_TMPL)
 	./$(TEST_DAG_DAG)
 	./$(TEST_DAG_ON_FAIL)
+	./$(TEST_DAG_GOVERN)
 	./$(TEST_PLAN)
 	./$(TEST_CAP_MATRIX)
 	./$(TEST_NEO_EVENTS)

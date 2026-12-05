@@ -2,7 +2,7 @@
 
 Neo 在配置中启用 `capability_matrix` 后，会构建一张 **Capability Matrix（能力矩阵）**：行是能力（builtin / `commands` / MCP），列是契约（schema、副作用、来源等）。`./neo "…"` 的 tool loop、workflow `type: tool`、以及 `neo plan` 的允许工具名，都共用这张表。顶层键名优先 **`capability_matrix`**；旧键 **`tools`** 仍可读（stderr 提示改名）。
 
-当前内置能力：`read_file`、`write_file`、`append_file`、`list_dir`、`stat`、`grep`、`mkdir`；可选 `http_get`（需 `http_fetch_enabled` + `http_allow_hosts`）、`run_command`（需 `shell_enabled`）。
+当前内置能力：`read_file`、`write_file`、`append_file`、`edit_file`、`list_dir`、`stat`、`grep`、`glob`、`mkdir`；可选 `http_get`（需 `http_fetch_enabled` + `http_allow_hosts`）、`run_command`（需 `shell_enabled`）。
 
 命令行走查样例见 [`manual.md`](manual.md)、[`examples.md`](examples.md)；能力目录布局见 [`../capabilities/README.md`](../capabilities/README.md)。
 
@@ -62,6 +62,8 @@ Neo 在配置中启用 `capability_matrix` 后，会构建一张 **Capability Ma
 | `stat` | 参数 `path`；返回 `type` / `size` / `mtime`（沙箱内）。 |
 | `mkdir` | 参数 `path`；可选 `parents: true` 创建中间目录。 |
 | `append_file` | 参数 `path` + `content`；追加写入（文件不存在则创建）。 |
+| `edit_file` | 参数 `path`、`old_string`、`new_string`；可选 `replace_all`。默认 `old_string` 必须在文件中恰好出现一次。 |
+| `glob` | 参数 `pattern`；可选 `path`（默认 `.`）。`*` 不跨 `/`，`**` 跨目录。pattern 不含 `/` 时只匹配文件名。跳过 `.git`。结果数受 `list_dir_max_entries` 限制。 |
 | `run_command` | 仅当 `shell_enabled: true`；参数 `argv` 为字符串数组（**无 shell**）。`argv[0]` 规则与 `commands` 相同（相对 root 或显式绝对路径）。 |
 | `http_get` | 仅当 `http_fetch_enabled: true` 且配置了 `http_allow_hosts`；HTTPS、无重定向。 |
 
@@ -259,7 +261,11 @@ cat demo-tool.txt
 | 工具是否执行 | 以 stderr 是否出现 `neo tool: <name>` 为准 |
 | 最终给用户的话 | 一律在 **stdout** |
 | 工具返回给模型的内容 | 纯文本；错误时多为 `ERROR: ...` 前缀 |
-| 路径规则 | `read_file` / `write_file` / `append_file` / `list_dir` / `stat` / `mkdir` / `grep`：相对 `capability_matrix.root`；禁止绝对路径、禁止路径段中出现 `..` |
+| 路径规则 | `read_file` / `write_file` / `append_file` / `edit_file` / `list_dir` / `stat` / `mkdir` / `grep` / `glob`：相对 `capability_matrix.root`；禁止绝对路径、禁止路径段中出现 `..` |
+
+### 1.6 长程上下文
+
+工具结果超过 `capability_matrix.offload_bytes`（默认 **16384**，`0` 关闭）时，正文写入 `.neo/offload/tool-*.txt`，返回给模型的是路径、字节数和约 400 字预览。对话工具循环的历史超过 `context_chars`（默认 **98304**，`0` 关闭）时，整段历史卸到 `.neo/offload/hist-*.txt`，请求里只保留后半段。这是长程执行的上下文卸载，不是自动摘要，也不是子代理。
 
 ---
 

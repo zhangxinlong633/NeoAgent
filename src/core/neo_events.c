@@ -4,10 +4,12 @@
  * run_id：进程内首次 emit 懒生成，不跨进程持久化。
  */
 #include "neo_events.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #if defined(__APPLE__) || defined(__linux__)
@@ -117,4 +119,92 @@ void neo_events_emit(const char *name, int ok, long ms, const char *detail) {
     return;
   }
   fputs(line, stderr);
+}
+
+/* 运行记录：配置打开才写，一次 dag_run 一个文件。与 NEO_EVENTS 互不开关。 */
+static FILE *g_record_fp;
+static char g_record_dag[96];
+static char g_record_step[96];
+static char g_record_user[64];
+static int g_record_seq;
+
+static void record_write(const char *step, const char *capability, const char *effect, int ok,
+                         long ms) {
+  char line[768];
+  char esc_dag[128], esc_step[128], esc_cap[128], esc_eff[64], esc_user[96];
+  size_t u;
+  if (!g_record_fp) return;
+  if (ms < 0) ms = 0;
+  u = 0;
+  esc_dag[0] = '\0';
+  json_escape_append(esc_dag, sizeof(esc_dag), &u, g_record_dag);
+  u = 0;
+  esc_step[0] = '\0';
+  json_escape_append(esc_step, sizeof(esc_step), &u, step ? step : "");
+  u = 0;
+  esc_cap[0] = '\0';
+  json_escape_append(esc_cap, sizeof(esc_cap), &u, capability ? capability : "");
+  u = 0;
+  esc_eff[0] = '\0';
+  json_escape_append(esc_eff, sizeof(esc_eff), &u, effect ? effect : "");
+  u = 0;
+  esc_user[0] = '\0';
+  json_escape_append(esc_user, sizeof(esc_user), &u, g_record_user);
+  snprintf(line, sizeof(line),
+           "{\"v\":1,\"ts\":%ld,\"run_id\":\"%s\",\"dag\":\"%s\",\"step\":\"%s\","
+           "\"capability\":\"%s\",\"effect\":\"%s\",\"ok\":%d,\"ms\":%ld,\"user\":\"%s\"}\n",
+           (long)time(NULL), g_run_id, esc_dag, esc_step, esc_cap, esc_eff, ok ? 1 : 0, ms,
+           esc_user);
+  fputs(line, g_record_fp);
+  fflush(g_record_fp);
+}
+
+void neo_run_record_begin(const char *dir, const char *dag_name) {
+  char path[512];
+  const char *user;
+  if (g_record_fp) {
+    fclose(g_record_fp);
+    g_record_fp = NULL;
+  }
+  g_record_dag[0] = '\0';
+  g_record_step[0] = '\0';
+  if (!dir || !dir[0]) return;
+  if (strstr(dir, "..")) {
+    fprintf(stderr, "neo: record_dir rejected\n");
+    return;
+  }
+  if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+    fprintf(stderr, "neo: record_dir mkdir failed: %s\n", dir);
+    return;
+  }
+  ensure_run_id();
+  user = getenv("USER");
+  if (!user || !user[0]) user = "local";
+  snprintf(g_record_user, sizeof(g_record_user), "%s", user);
+  snprintf(g_record_dag, sizeof(g_record_dag), "%s", dag_name ? dag_name : "");
+  /* 同一进程里 run_id 不变；序号保证每次 begin 一份新文件，失败那次不会被续跑覆盖。 */
+  g_record_seq++;
+  snprintf(path, sizeof(path), "%s/%s-%s-%d.jsonl", dir, g_record_dag[0] ? g_record_dag : "run",
+           g_run_id, g_record_seq);
+  g_record_fp = fopen(path, "w");
+  if (!g_record_fp) {
+    fprintf(stderr, "neo: cannot open run record %s\n", path);
+    return;
+  }
+  record_write("(start)", "", "run", 1, 0);
+}
+
+void neo_run_record_set_step(const char *step_id) {
+  snprintf(g_record_step, sizeof(g_record_step), "%s", step_id ? step_id : "");
+}
+
+void neo_run_record_capability(const char *capability, const char *effect, int ok, long ms) {
+  record_write(g_record_step, capability, effect, ok, ms);
+}
+
+void neo_run_record_end(int ok) {
+  if (!g_record_fp) return;
+  record_write("(end)", "", "run", ok, 0);
+  fclose(g_record_fp);
+  g_record_fp = NULL;
 }

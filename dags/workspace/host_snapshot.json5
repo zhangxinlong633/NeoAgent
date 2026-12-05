@@ -1,0 +1,31 @@
+{
+  name: "host_snapshot",
+  description: "Record UTC time, host identity, and git status/log into .neo/cases/HOST_SNAPSHOT.md without calling a model.",
+  when: [
+    "Need a reviewable local snapshot before a handoff or incident note",
+    "The model API is unavailable and only local facts are required",
+  ],
+  when_not: [
+    "Narrative release judgment (use ship_check)",
+    "Workspace orientation prose (use workspace_brief)",
+  ],
+  tags: ["ops", "git", "local"],
+  requires: ["date_iso", "uname_info", "git_status_short", "git_log_five", "append_file"],
+  outcome: "A timestamped facts file under .neo/cases/HOST_SNAPSHOT.md",
+  steps: [
+    { id: "clock", type: "tool", tool: "date_iso", args: {} },
+    { id: "host", type: "tool", tool: "uname_info", args: {}, depends_on: ["clock"] },
+    { id: "st", type: "tool", tool: "git_status_short", args: {}, depends_on: ["host"] },
+    { id: "log", type: "tool", tool: "git_log_five", args: {}, depends_on: ["st"] },
+    {
+      id: "save",
+      type: "tool",
+      tool: "append_file",
+      args: {
+        path: ".neo/cases/HOST_SNAPSHOT.md",
+        content: "## {{steps.clock}}\n\nhost: {{steps.host}}\n\n```\n{{steps.st}}\n```\n\n```\n{{steps.log}}\n```\n\n",
+      },
+      depends_on: ["log"],
+    },
+  ],
+}

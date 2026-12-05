@@ -330,11 +330,16 @@ void config_init(agent_config_t *c) {
   c->tools.max_rounds = 16;
   c->tools.max_read_bytes = 262144;
   c->tools.list_dir_max_entries = 256;
+  c->tools.offload_bytes = 16384;
+  c->tools.context_chars = 98304;
   c->tools.http_fetch_enabled = 0;
   c->tools.http_fetch_max_bytes = 262144;
   c->tools.shell_enabled = 0;
   c->dag_runtime.on_tool_fail_llm = 0;
   c->dag_runtime.on_tool_fail_max_calls = 1;
+  c->dag_runtime.approve = 0;
+  c->dag_runtime.resume = 0;
+  c->dag_runtime.record_dir = NULL;
 }
 
 void config_free(agent_config_t *c) {
@@ -361,6 +366,8 @@ void config_free(agent_config_t *c) {
   c->tools.directory = NULL;
   free(c->dag_directory);
   c->dag_directory = NULL;
+  free(c->dag_runtime.record_dir);
+  c->dag_runtime.record_dir = NULL;
   free(c->tools.http_allow_hosts);
   c->tools.http_allow_hosts = NULL;
   free_tool_commands(c->tools.commands, c->tools.command_count);
@@ -703,30 +710,56 @@ static int fill_plan(agent_config_t *c, yyjson_val *obj) {
   return 0;
 }
 
-/* 顶层 "dag"：运行时策略（非 dags 数组）。 */
+/* 顶层 "dag"：运行时策略（非 dags 数组）。on_tool_fail 可缺省。 */
 static int fill_dag_runtime(agent_config_t *c, yyjson_val *obj) {
   yyjson_val *fail, *v;
+  const char *dir;
   if (!yyjson_is_obj(obj)) {
     fprintf(stderr, "neo: config error at /dag: expected object\n");
     return -1;
   }
   fail = yyjson_obj_get(obj, "on_tool_fail");
-  if (!fail) return 0;
-  if (!yyjson_is_obj(fail)) {
-    fprintf(stderr, "neo: config error at /dag/on_tool_fail: expected object\n");
+  if (fail) {
+    if (!yyjson_is_obj(fail)) {
+      fprintf(stderr, "neo: config error at /dag/on_tool_fail: expected object\n");
+      return -1;
+    }
+    v = yyjson_obj_get(fail, "llm");
+    if (yyjson_is_bool(v))
+      c->dag_runtime.on_tool_fail_llm = yyjson_get_bool(v) ? 1 : 0;
+    else if (yyjson_is_int(v) || yyjson_is_uint(v))
+      c->dag_runtime.on_tool_fail_llm = yyjson_get_sint(v) ? 1 : 0;
+    v = yyjson_obj_get(fail, "max_calls");
+    if (yyjson_is_int(v) || yyjson_is_uint(v)) {
+      int m = (int)yyjson_get_sint(v);
+      if (m < 0) m = 0;
+      if (m > 2) m = 2;
+      c->dag_runtime.on_tool_fail_max_calls = m;
+    }
+  }
+  v = yyjson_obj_get(obj, "approve");
+  if (yyjson_is_bool(v))
+    c->dag_runtime.approve = yyjson_get_bool(v) ? 1 : 0;
+  else if (yyjson_is_int(v) || yyjson_is_uint(v))
+    c->dag_runtime.approve = yyjson_get_sint(v) ? 1 : 0;
+  v = yyjson_obj_get(obj, "resume");
+  if (yyjson_is_bool(v))
+    c->dag_runtime.resume = yyjson_get_bool(v) ? 1 : 0;
+  else if (yyjson_is_int(v) || yyjson_is_uint(v))
+    c->dag_runtime.resume = yyjson_get_sint(v) ? 1 : 0;
+  v = yyjson_obj_get(obj, "record_dir");
+  if (v && !yyjson_is_str(v)) {
+    fprintf(stderr, "neo: config error at /dag/record_dir: expected string\n");
     return -1;
   }
-  v = yyjson_obj_get(fail, "llm");
-  if (yyjson_is_bool(v))
-    c->dag_runtime.on_tool_fail_llm = yyjson_get_bool(v) ? 1 : 0;
-  else if (yyjson_is_int(v) || yyjson_is_uint(v))
-    c->dag_runtime.on_tool_fail_llm = yyjson_get_sint(v) ? 1 : 0;
-  v = yyjson_obj_get(fail, "max_calls");
-  if (yyjson_is_int(v) || yyjson_is_uint(v)) {
-    int m = (int)yyjson_get_sint(v);
-    if (m < 0) m = 0;
-    if (m > 2) m = 2;
-    c->dag_runtime.on_tool_fail_max_calls = m;
+  dir = yyjson_get_str(v);
+  if (dir && dir[0]) {
+    if (strstr(dir, "..")) {
+      fprintf(stderr, "neo: config error at /dag/record_dir: must not contain ..\n");
+      return -1;
+    }
+    free(c->dag_runtime.record_dir);
+    c->dag_runtime.record_dir = dup_str(dir);
   }
   return 0;
 }
@@ -765,6 +798,10 @@ static int fill_tools(agent_config_t *c, yyjson_val *obj) {
   if (yyjson_is_int(v) || yyjson_is_uint(v)) c->tools.max_read_bytes = (int)yyjson_get_sint(v);
   v = yyjson_obj_get(obj, "list_dir_max_entries");
   if (yyjson_is_int(v) || yyjson_is_uint(v)) c->tools.list_dir_max_entries = (int)yyjson_get_sint(v);
+  v = yyjson_obj_get(obj, "offload_bytes");
+  if (yyjson_is_int(v) || yyjson_is_uint(v)) c->tools.offload_bytes = (int)yyjson_get_sint(v);
+  v = yyjson_obj_get(obj, "context_chars");
+  if (yyjson_is_int(v) || yyjson_is_uint(v)) c->tools.context_chars = (int)yyjson_get_sint(v);
   v = yyjson_obj_get(obj, "http_fetch_enabled");
   if (v && yy_bool(v, &b) == 0) c->tools.http_fetch_enabled = b;
   cfg_set_str(&c->tools.http_allow_hosts, obj, "http_allow_hosts");

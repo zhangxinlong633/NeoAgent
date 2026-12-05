@@ -12,6 +12,10 @@ WORKSPACE_BRIEF.md
 .worktrees
 .neo/
 tests/fixtures/count.out
+tests/fixtures/govern.out
+tests/fixtures/govern.flag
+tests/fixtures/govern-write.txt
+tests/fixtures/govern-runs/
 profiles/demo/count.out
 config/profiles/demo/count.out
 tests/test_parse_commands

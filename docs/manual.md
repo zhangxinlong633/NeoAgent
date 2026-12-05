@@ -173,7 +173,9 @@ roles: {
 ./neo -j "…" | jq -r '.choices[0].message.content'
 ```
 
-成功时包含：`id`、`object`（`chat.completion`）、`created`、`model`、`choices[0].message.content`、`finish_reason`、`usage`（当前为占位 0）、扩展字段 `neo.session` / `neo.role`。
+成功时包含：`id`、`object`（`chat.completion`）、`created`、`model`、`choices[0].message.content`、`finish_reason`、`usage`（当前为占位 0）、扩展字段 `neo.session` / `neo.role` / `neo.tools`（本轮工具及关键参数，如 `write_file path=hello.c`）。
+
+本轮调用过工具时，`content` 是这些工具输出按执行顺序拼接的原文，不是模型最后复述的那段话。没有工具调用时，`content` 仍是模型回复。
 
 失败时：
 
@@ -212,6 +214,20 @@ NEO_EVENTS=1 NEO_EVENTS_PATH=.neo/events.jsonl ./neo dag run cli_count
 | `detail` | 短摘要（截断并 JSON 转义） |
 
 事件名：`session_start`、`tool_call`、`tool_result`、`dag_step`、`llm_done`、`error`。`-v` 仍是人类可读步骤日志，可与事件流同时开。
+
+### 5.4 审批、运行记录与续跑
+
+与 `NEO_EVENTS` 分开，由顶层 `dag` 控制，默认关：
+
+```json5
+dag: {
+  approve: true,
+  record_dir: ".neo/runs",
+  resume: true,
+},
+```
+
+`approve` 在写文件、执行命令、访问网络前要求确认。`record_dir` 为每次 DAG 运行留一份 JSONL。`resume` 在失败后跳过已经成功的步骤。字段说明与边界见 [`dag.md`](dag.md)。仍缺的企业审计总线、连接器市场与编码席位见 [`architecture.md`](architecture.md) §8.2。
 
 ---
 

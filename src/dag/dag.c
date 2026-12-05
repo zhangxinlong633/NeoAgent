@@ -8,10 +8,12 @@
 #include "llm.h"
 #include "neo_events.h"
 #include "yyjson.h"
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #if defined(__APPLE__) || defined(__linux__)
 #include <unistd.h>
 #endif
@@ -60,6 +62,157 @@ int dag_parse_fail_llm_reply(const char *text) {
   if (dag_find_word_ci(text, "abort")) return 0;
   if (dag_find_word_ci(text, "retry")) return 1;
   return 0;
+}
+
+/* 本趟已向用户报过的步骤数。dag_run 入口清零。 */
+static int g_dag_step_n;
+
+/* 从工具 args JSON 里取一个字符串字段。只服务步骤说明，不替代 yyjson 执行路径。 */
+static void dag_pick_json_str(const char *json, const char *key, char *out, size_t n) {
+  char keyq[80];
+  const char *p;
+  size_t i = 0;
+  if (!out || n == 0) return;
+  out[0] = '\0';
+  if (!json || !key) return;
+  snprintf(keyq, sizeof(keyq), "\"%s\"", key);
+  p = strstr(json, keyq);
+  if (!p) return;
+  p += strlen(keyq);
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ':') p++;
+  if (*p != '"') return;
+  p++;
+  while (*p && *p != '"' && i + 1 < n) {
+    if (*p == '\\' && p[1]) p++;
+    out[i++] = *p++;
+  }
+  out[i] = '\0';
+}
+
+/* 给终端看的一步说明，不打印内部 type=/tool= 字段。 */
+static void dag_action_phrase(const dag_step_t *st, char *buf, size_t n) {
+  char target[180];
+  const char *tool;
+  if (!buf || n == 0) return;
+  target[0] = '\0';
+  if (!st) {
+    snprintf(buf, n, "执行步骤");
+    return;
+  }
+  if (st->type == DAG_STEP_LLM) {
+    snprintf(buf, n, "根据前面的材料写一段说明");
+    return;
+  }
+  if (st->type == DAG_STEP_ROUTE) {
+    snprintf(buf, n, "按条件选择分支");
+    return;
+  }
+  if (st->type == DAG_STEP_LOOP) {
+    snprintf(buf, n, "重复执行一组步骤");
+    return;
+  }
+  tool = st->tool ? st->tool : "";
+  if (strcmp(tool, "cc_build_run") == 0)
+    dag_pick_json_str(st->args_json, "source", target, sizeof(target));
+  else if (strcmp(tool, "glob") == 0 || strcmp(tool, "grep") == 0)
+    dag_pick_json_str(st->args_json, "pattern", target, sizeof(target));
+  if (!target[0]) dag_pick_json_str(st->args_json, "path", target, sizeof(target));
+  if (strcmp(tool, "append_file") == 0)
+    snprintf(buf, n, "追加写入 %s", target[0] ? target : "文件");
+  else if (strcmp(tool, "write_file") == 0)
+    snprintf(buf, n, "写入 %s", target[0] ? target : "文件");
+  else if (strcmp(tool, "edit_file") == 0)
+    snprintf(buf, n, "修改 %s", target[0] ? target : "文件");
+  else if (strcmp(tool, "read_file") == 0)
+    snprintf(buf, n, "读取 %s", target[0] ? target : "文件");
+  else if (strcmp(tool, "glob") == 0)
+    snprintf(buf, n, "查找 %s", target[0] ? target : "文件");
+  else if (strcmp(tool, "list_dir") == 0)
+    snprintf(buf, n, "列出 %s", target[0] ? target : "目录");
+  else if (strcmp(tool, "grep") == 0)
+    snprintf(buf, n, "搜索 %s", target[0] ? target : "内容");
+  else if (strcmp(tool, "cc_build_run") == 0)
+    snprintf(buf, n, "编译并运行 %s", target[0] ? target : "C 源文件");
+  else if (tool[0])
+    snprintf(buf, n, "调用 %s%s%s", tool, target[0] ? "  " : "", target);
+  else
+    snprintf(buf, n, "执行 %s", st->id ? st->id : "步骤");
+}
+
+static void dag_say(const dag_step_t *st, const char *mark) {
+  char phrase[240];
+  dag_action_phrase(st, phrase, sizeof(phrase));
+  g_dag_step_n++;
+  fprintf(stderr, "[%d] %s\n", g_dag_step_n, phrase);
+  if (mark && mark[0] && strcmp(mark, "完成") != 0) fprintf(stderr, "    %s\n", mark);
+  fflush(stderr);
+}
+
+/* 把最后一步的原文收成「结果 + 总结」。原文仍留在结果里，方便脚本匹配。 */
+static void dag_present(const char *dag, char **out) {
+  const char *last = (out && *out) ? *out : "";
+  char *report;
+  size_t cap;
+  const char *path = "";
+  const char *bytes = "";
+  const char *preview = "";
+  int offloaded = strncmp(last, "OFFLOADED:", 10) == 0;
+  if (offloaded) {
+    const char *p = strchr(last, ' ');
+    const char *nl;
+    static char pathbuf[256], bytebuf[64], prevbuf[500];
+    pathbuf[0] = bytebuf[0] = prevbuf[0] = '\0';
+    if (p) {
+      nl = strchr(p + 1, '\n');
+      if (nl && (size_t)(nl - (p + 1)) < sizeof(pathbuf)) {
+        memcpy(pathbuf, p + 1, (size_t)(nl - (p + 1)));
+        pathbuf[nl - (p + 1)] = '\0';
+      }
+    }
+    p = strstr(last, "bytes:");
+    if (p) {
+      p += 6;
+      while (*p == ' ') p++;
+      nl = strchr(p, '\n');
+      if (nl && (size_t)(nl - p) < sizeof(bytebuf)) {
+        memcpy(bytebuf, p, (size_t)(nl - p));
+        bytebuf[nl - p] = '\0';
+      }
+    }
+    p = strstr(last, "preview:\n");
+    if (p) {
+      snprintf(prevbuf, sizeof(prevbuf), "%s", p + strlen("preview:\n"));
+    }
+    path = pathbuf;
+    bytes = bytebuf;
+    preview = prevbuf;
+  }
+  cap = strlen(last) + 512;
+  report = malloc(cap);
+  if (!report) return;
+  if (offloaded) {
+    snprintf(report, cap,
+             "结果\n"
+             "这一步的正文较长，已存到 %s（%s 字节）。\n"
+             "预览：\n%s\n"
+             "\n总结\n"
+             "%s 共 %d 步，全部完成。\n",
+             path[0] ? path : "卸载文件", bytes[0] ? bytes : "?", preview, dag ? dag : "DAG",
+             g_dag_step_n);
+  } else {
+    snprintf(report, cap,
+             "结果\n%s%s"
+             "\n总结\n"
+             "%s 共 %d 步，全部完成。\n",
+             last, (last[0] && last[strlen(last) - 1] != '\n') ? "\n" : "", dag ? dag : "DAG",
+             g_dag_step_n);
+  }
+  if (out) {
+    free(*out);
+    *out = report;
+  } else {
+    free(report);
+  }
 }
 
 /* 拼步骤类型摘要，供 -v / 失败路径 stderr 可读（如 type=tool tool=date_iso）。 */
@@ -112,8 +265,113 @@ static void dag_map_set(dag_out_map_t *m, int *n, const char *id, const char *te
   (*n)++;
 }
 
-char *dag_expand_template(const char *tmpl, const char *prev,
-                               const char **ids, const char **texts, int n_maps) {
+/* 本趟 dag_run 是否从检查点续跑。单线程；入口设置、出口清零。 */
+static int g_dag_resume;
+
+static const char *dag_map_text(const dag_out_map_t *m, int n, const char *id) {
+  int i;
+  for (i = 0; i < n; i++) {
+    if (m[i].id && id && strcmp(m[i].id, id) == 0) return m[i].text ? m[i].text : "";
+  }
+  return NULL;
+}
+
+static int dag_ckpt_path(const agent_config_t *conf, const char *dag_name, char *buf, size_t buf_sz) {
+  const char *dir;
+  if (!conf || !dag_name || !dag_name[0] || strchr(dag_name, '/') || strchr(dag_name, '\\'))
+    return -1;
+  dir = conf->dag_runtime.record_dir;
+  if (!dir || !dir[0] || strstr(dir, "..")) return -1;
+  if (snprintf(buf, buf_sz, "%s/%s.ckpt.json", dir, dag_name) >= (int)buf_sz) return -1;
+  return 0;
+}
+
+/* 把已成功步骤写回检查点。失败只打日志，不把本步改成失败。 */
+static void dag_ckpt_save(const agent_config_t *conf, const char *dag_name, const dag_out_map_t *map,
+                          int map_n) {
+  char path[PATH_MAX];
+  yyjson_mut_doc *doc;
+  yyjson_mut_val *root, *arr;
+  int i;
+  if (!g_dag_resume) return;
+  if (dag_ckpt_path(conf, dag_name, path, sizeof(path)) != 0) return;
+  doc = yyjson_mut_doc_new(NULL);
+  if (!doc) return;
+  root = yyjson_mut_obj(doc);
+  yyjson_mut_doc_set_root(doc, root);
+  yyjson_mut_obj_add_strcpy(doc, root, "dag", dag_name);
+  arr = yyjson_mut_arr(doc);
+  yyjson_mut_obj_add_val(doc, root, "steps", arr);
+  for (i = 0; i < map_n; i++) {
+    yyjson_mut_val *el = yyjson_mut_obj(doc);
+    yyjson_mut_obj_add_strcpy(doc, el, "id", map[i].id ? map[i].id : "");
+    yyjson_mut_obj_add_strcpy(doc, el, "text", map[i].text ? map[i].text : "");
+    yyjson_mut_arr_add_val(arr, el);
+  }
+  if (!yyjson_mut_write_file(path, doc, 0, NULL, NULL))
+    fprintf(stderr, "neo: checkpoint write failed %s\n", path);
+  yyjson_mut_doc_free(doc);
+}
+
+static void dag_ckpt_clear(const agent_config_t *conf, const char *dag_name) {
+  char path[PATH_MAX];
+  if (!g_dag_resume) return;
+  if (dag_ckpt_path(conf, dag_name, path, sizeof(path)) != 0) return;
+  unlink(path);
+}
+
+/* 0：无检查点或已装入；-1：文件在但解析失败（拒绝盲目重跑副作用）。 */
+static int dag_ckpt_load(const agent_config_t *conf, const char *dag_name, dag_out_map_t *map,
+                         int *map_n, char **prev) {
+  char path[PATH_MAX];
+  yyjson_doc *doc;
+  yyjson_val *root, *steps, *el;
+  size_t idx, max;
+  FILE *probe;
+  if (!g_dag_resume) return 0;
+  if (dag_ckpt_path(conf, dag_name, path, sizeof(path)) != 0) return 0;
+  probe = fopen(path, "rb");
+  if (!probe) return 0;
+  fclose(probe);
+  doc = yyjson_read_file(path, 0, NULL, NULL);
+  if (!doc) {
+    fprintf(stderr, "neo: checkpoint unreadable %s\n", path);
+    return -1;
+  }
+  root = yyjson_doc_get_root(doc);
+  steps = yyjson_obj_get(root, "steps");
+  if (yyjson_is_arr(steps)) {
+    yyjson_arr_foreach(steps, idx, max, el) {
+      const char *id = yyjson_get_str(yyjson_obj_get(el, "id"));
+      const char *text = yyjson_get_str(yyjson_obj_get(el, "text"));
+      if (!id || !id[0]) continue;
+      dag_map_set(map, map_n, id, text ? text : "");
+    }
+  }
+  yyjson_doc_free(doc);
+  if (*map_n > 0) {
+    const char *last = map[*map_n - 1].text ? map[*map_n - 1].text : "";
+    free(*prev);
+    *prev = strdup(last);
+    fprintf(stderr, "neo: resume dag=%s steps=%d\n", dag_name, *map_n);
+  }
+  return 0;
+}
+
+/* 检查点里已有该步：恢复 prev 并让调用方跳过执行。返回 1 表示跳过。 */
+static int dag_take_restored(dag_out_map_t *map, int map_n, const char *id, char **prev) {
+  const char *text;
+  if (!g_dag_resume || !id) return 0;
+  text = dag_map_text(map, map_n, id);
+  if (!text) return 0;
+  free(*prev);
+  *prev = strdup(text);
+  return 1;
+}
+
+/* json_escape=1：替换值按 JSON 字符串内容转义。tool args 里的 {{steps}} 常含换行与引号。 */
+static char *dag_expand_template_mode(const char *tmpl, const char *prev, const char **ids,
+                                      const char **texts, int n_maps, int json_escape) {
   size_t cap = tmpl ? strlen(tmpl) + 64 : 64;
   size_t len = 0;
   char *out;
@@ -129,6 +387,7 @@ char *dag_expand_template(const char *tmpl, const char *prev,
       char key[128];
       size_t klen;
       const char *rep = NULL;
+      const char *r;
       if (!end) {
         free(out);
         return NULL;
@@ -156,10 +415,36 @@ char *dag_expand_template(const char *tmpl, const char *prev,
         free(out);
         return NULL;
       }
-      {
-        size_t rlen = strlen(rep);
-        if (len + rlen + 1 > cap) {
-          size_t ncap = (len + rlen + 1) * 2;
+      for (r = rep; *r; r++) {
+        char esc[8];
+        const char *chunk = esc;
+        size_t clen = 1;
+        unsigned char c = (unsigned char)*r;
+        if (!json_escape) {
+          esc[0] = (char)c;
+        } else if (c == '"' || c == '\\') {
+          esc[0] = '\\';
+          esc[1] = (char)c;
+          clen = 2;
+        } else if (c == '\n') {
+          esc[0] = '\\';
+          esc[1] = 'n';
+          clen = 2;
+        } else if (c == '\r') {
+          esc[0] = '\\';
+          esc[1] = 'r';
+          clen = 2;
+        } else if (c == '\t') {
+          esc[0] = '\\';
+          esc[1] = 't';
+          clen = 2;
+        } else if (c < 0x20) {
+          clen = (size_t)snprintf(esc, sizeof(esc), "\\u%04x", c);
+        } else {
+          esc[0] = (char)c;
+        }
+        if (len + clen + 1 > cap) {
+          size_t ncap = (len + clen + 64) * 2;
           char *nb = realloc(out, ncap);
           if (!nb) {
             free(out);
@@ -168,8 +453,8 @@ char *dag_expand_template(const char *tmpl, const char *prev,
           out = nb;
           cap = ncap;
         }
-        memcpy(out + len, rep, rlen);
-        len += rlen;
+        memcpy(out + len, chunk, clen);
+        len += clen;
         out[len] = '\0';
       }
       p = end + 2;
@@ -189,6 +474,11 @@ char *dag_expand_template(const char *tmpl, const char *prev,
     out[len] = '\0';
   }
   return out;
+}
+
+char *dag_expand_template(const char *tmpl, const char *prev,
+                               const char **ids, const char **texts, int n_maps) {
+  return dag_expand_template_mode(tmpl, prev, ids, texts, n_maps, 0);
 }
 
 static int dag_run_step(const agent_config_t *conf, const char *root_real, const char *dag_name,
@@ -213,7 +503,8 @@ static int dag_run_tool_step(const agent_config_t *conf, const char *root_real, 
     texts[i] = map[i].text;
   }
   /* tool args 也支持 {{steps.id}} / {{prev}}，便于把上一步输出写入 path/content 等字段。 */
-  args = dag_expand_template(args_tmpl, *prev_io, ids, texts, *map_n);
+  /* args 是 JSON。步骤输出里的换行和引号必须转义，否则 yyjson 解析失败。 */
+  args = dag_expand_template_mode(args_tmpl, *prev_io, ids, texts, *map_n, 1);
   if (!args) {
     fprintf(stderr, "neo: DAG:%s step:%s: args template expand failed\n", dag_name, st->id);
     return -1;
@@ -235,6 +526,7 @@ static int dag_run_tool_step(const agent_config_t *conf, const char *root_real, 
                           st->timeout_sec) != 0) {
       fprintf(stderr, "neo: DAG:%s step:%s: tool dispatch failed\n", dag_name, st->id);
       last_fail = -1;
+      if (neo_approve_denied()) break;
       continue;
     }
     if (out && strncmp(out, "ERROR:", 6) == 0) {
@@ -297,6 +589,7 @@ static int dag_run_tool_step(const agent_config_t *conf, const char *root_real, 
         fprintf(stderr, "neo: DAG:%s step:%s: tool dispatch failed after LLM RETRY\n",
                 dag_name, st->id);
         last_fail = -1;
+        if (neo_approve_denied()) break;
         continue;
       }
       if (out && (strncmp(out, "ERROR:", 6) == 0 || strncmp(out, "EXIT:", 5) == 0)) {
@@ -567,6 +860,25 @@ static void dag_mark_skip_ids(const dag_t *wf, int *skip, char **ids, int nids) 
   }
 }
 
+/* 续跑跳过已完成的 route 时，按当时写下的标签重新 skip 未选分支。 */
+static void dag_reapply_route(const dag_t *wf, const dag_step_t *st, const char *label, int *skip) {
+  int i, sel;
+  if (!st || !label) return;
+  if (st->route_case_count > 0) {
+    sel = -1;
+    if (strncmp(label, "case:", 5) == 0 && strcmp(label, "case:none") != 0) sel = atoi(label + 5);
+    for (i = 0; i < st->route_case_count; i++) {
+      if (i == sel) continue;
+      dag_mark_skip_ids(wf, skip, st->route_cases[i].then_ids, st->route_cases[i].then_count);
+    }
+    return;
+  }
+  if (strcmp(label, "then") == 0)
+    dag_mark_skip_ids(wf, skip, st->route_else, st->route_else_count);
+  else
+    dag_mark_skip_ids(wf, skip, st->route_then, st->route_then_count);
+}
+
 static int dag_run_graph(const agent_config_t *conf, const char *root_real, const dag_t *wf,
                       char **out_text, int verbose) {
   /* DAG 执行：拓扑序串行。route 命中则 skip 另一侧分支；
@@ -581,6 +893,7 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
 
   memset(skip, 0, sizeof(skip));
   memset(map, 0, sizeof(map));
+  if (dag_ckpt_load(conf, wf->name, map, &map_n, &prev) != 0) return -1;
   if (dag_topo_sort(wf, order, &order_n) != 0) return -1;
 
   for (oi = 0; oi < order_n; oi++) {
@@ -611,6 +924,15 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
       if (verbose)
         fprintf(stderr, "neo: step end   dag=%s id=%s %s status=skip\n", wf->name,
                 st->id ? st->id : "?", kind);
+      continue;
+    }
+
+    if (dag_take_restored(map, map_n, st->id, &prev)) {
+      if (st->type == DAG_STEP_ROUTE)
+        dag_reapply_route(wf, st, dag_map_text(map, map_n, st->id), skip);
+      if (verbose)
+        fprintf(stderr, "neo: step end   dag=%s id=%s status=resume\n", wf->name,
+                st->id ? st->id : "?");
       continue;
     }
 
@@ -664,6 +986,8 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
         dag_map_set(map, &map_n, st->id, hit ? "then" : "else");
       }
       free(expanded);
+      dag_ckpt_save(conf, wf->name, map, map_n);
+      dag_say(st, "完成");
       continue;
     }
 
@@ -673,16 +997,15 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
       long t0;
       int step_rc;
       dag_step_kind(st, kind, sizeof(kind));
-      if (verbose)
-        fprintf(stderr, "neo: step start dag=%s id=%s %s\n", wf->name,
-                st->id ? st->id : "?", kind);
       snprintf(detail, sizeof(detail), "%s:%s", wf->name ? wf->name : "?",
                st->id ? st->id : "?");
+      neo_run_record_set_step(st->id);
+      dag_say(st, "完成");
       t0 = neo_events_now_ms();
       step_rc = dag_run_step(conf, root_real, wf->name, wf, st, map, &map_n, &prev);
       neo_events_emit("dag_step", step_rc == 0, neo_events_now_ms() - t0, detail);
       if (step_rc != 0) {
-        /* 失败摘要始终打出，便于无 -v 时定位卡在哪一步。 */
+        fprintf(stderr, "    失败\n");
         fprintf(stderr, "neo: step end   dag=%s id=%s %s status=fail\n", wf->name,
                 st->id ? st->id : "?", kind);
         neo_events_emit("error", 0, 0, detail);
@@ -690,9 +1013,8 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
         free(prev);
         return -1;
       }
-      if (verbose)
-        fprintf(stderr, "neo: step end   dag=%s id=%s %s status=ok\n", wf->name,
-                st->id ? st->id : "?", kind);
+      (void)verbose;
+      dag_ckpt_save(conf, wf->name, map, map_n);
     }
   }
 
@@ -798,7 +1120,16 @@ int dag_run(const agent_config_t *conf, const char *dag_name, char **out_text,
     neo_events_emit("error", 0, 0, dag_name);
     return -1;
   }
+  g_dag_step_n = 0;
   neo_events_emit("session_start", 1, 0, dag_name);
+  g_dag_resume = 0;
+  if (conf->dag_runtime.resume) {
+    if (!conf->dag_runtime.record_dir || !conf->dag_runtime.record_dir[0])
+      fprintf(stderr, "neo: dag.resume requires dag.record_dir\n");
+    else
+      g_dag_resume = 1;
+  }
+  neo_run_record_begin(conf->dag_runtime.record_dir, dag_name);
 
 #if !defined(__APPLE__) && !defined(__linux__)
   fprintf(stderr, "neo: DAG not supported on this platform\n");
@@ -808,18 +1139,30 @@ int dag_run(const agent_config_t *conf, const char *dag_name, char **out_text,
   if (!realpath(root, root_real)) {
     fprintf(stderr, "neo: tools.root realpath failed\n");
     neo_events_emit("error", 0, 0, "tools.root realpath");
+    neo_run_record_end(0);
+    g_dag_resume = 0;
     return -1;
   }
 
   if (dag_is_graph_mode(wf))
     {
       int r = dag_run_graph(conf, root_real, wf, out_text, verbose);
-      if (r == 0)
+      if (r == 0) {
+        dag_present(wf->name, out_text);
         fprintf(stderr, "neo: run done dag=%s status=ok\n", wf->name);
+        dag_ckpt_clear(conf, wf->name);
+      }
+      neo_run_record_end(r == 0);
+      g_dag_resume = 0;
       return r;
     }
 
   memset(map, 0, sizeof(map));
+  if (dag_ckpt_load(conf, wf->name, map, &map_n, &prev) != 0) {
+    neo_run_record_end(0);
+    g_dag_resume = 0;
+    return -1;
+  }
 
   /* Legacy: steps referenced by a loop's over are definition-only until the loop runs them. */
   for (i = 0; i < wf->step_count; i++) {
@@ -830,26 +1173,32 @@ int dag_run(const agent_config_t *conf, const char *dag_name, char **out_text,
       char detail[160];
       long t0;
       int step_rc;
+      if (dag_take_restored(map, map_n, wf->steps[i].id, &prev)) {
+        if (verbose)
+          fprintf(stderr, "neo: step end   dag=%s id=%s status=resume\n", wf->name,
+                  wf->steps[i].id ? wf->steps[i].id : "?");
+        continue;
+      }
       dag_step_kind(&wf->steps[i], kind, sizeof(kind));
-      if (verbose)
-        fprintf(stderr, "neo: step start dag=%s id=%s %s\n", wf->name,
-                wf->steps[i].id ? wf->steps[i].id : "?", kind);
       snprintf(detail, sizeof(detail), "%s:%s", wf->name ? wf->name : "?",
                wf->steps[i].id ? wf->steps[i].id : "?");
+      neo_run_record_set_step(wf->steps[i].id);
+      dag_say(&wf->steps[i], "完成");
       t0 = neo_events_now_ms();
       step_rc = dag_run_step(conf, root_real, wf->name, wf, &wf->steps[i], map, &map_n, &prev);
       neo_events_emit("dag_step", step_rc == 0, neo_events_now_ms() - t0, detail);
       if (step_rc != 0) {
+        fprintf(stderr, "    失败\n");
         fprintf(stderr, "neo: step end   dag=%s id=%s %s status=fail\n", wf->name,
                 wf->steps[i].id ? wf->steps[i].id : "?", kind);
         neo_events_emit("error", 0, 0, detail);
         dag_map_free(map, map_n);
         free(prev);
+        neo_run_record_end(0);
+        g_dag_resume = 0;
         return -1;
       }
-      if (verbose)
-        fprintf(stderr, "neo: step end   dag=%s id=%s %s status=ok\n", wf->name,
-                wf->steps[i].id ? wf->steps[i].id : "?", kind);
+      dag_ckpt_save(conf, wf->name, map, map_n);
       continue;
     }
     for (j = 0; j < wf->step_count; j++) {
@@ -861,36 +1210,47 @@ int dag_run(const agent_config_t *conf, const char *dag_name, char **out_text,
       }
     }
     if (skip) continue;
+    if (dag_take_restored(map, map_n, wf->steps[i].id, &prev)) {
+      if (verbose)
+        fprintf(stderr, "neo: step end   dag=%s id=%s status=resume\n", wf->name,
+                wf->steps[i].id ? wf->steps[i].id : "?");
+      continue;
+    }
     {
       char kind[96];
       char detail[160];
       long t0;
       int step_rc;
       dag_step_kind(&wf->steps[i], kind, sizeof(kind));
-      if (verbose)
-        fprintf(stderr, "neo: step start dag=%s id=%s %s\n", wf->name,
-                wf->steps[i].id ? wf->steps[i].id : "?", kind);
       snprintf(detail, sizeof(detail), "%s:%s", wf->name ? wf->name : "?",
                wf->steps[i].id ? wf->steps[i].id : "?");
+      neo_run_record_set_step(wf->steps[i].id);
+      dag_say(&wf->steps[i], "完成");
       t0 = neo_events_now_ms();
       step_rc = dag_run_step(conf, root_real, wf->name, wf, &wf->steps[i], map, &map_n, &prev);
       neo_events_emit("dag_step", step_rc == 0, neo_events_now_ms() - t0, detail);
       if (step_rc != 0) {
+        fprintf(stderr, "    失败\n");
         fprintf(stderr, "neo: step end   dag=%s id=%s %s status=fail\n", wf->name,
                 wf->steps[i].id ? wf->steps[i].id : "?", kind);
         neo_events_emit("error", 0, 0, detail);
         dag_map_free(map, map_n);
         free(prev);
+        neo_run_record_end(0);
+        g_dag_resume = 0;
         return -1;
       }
-      if (verbose)
-        fprintf(stderr, "neo: step end   dag=%s id=%s %s status=ok\n", wf->name,
-                wf->steps[i].id ? wf->steps[i].id : "?", kind);
+      dag_ckpt_save(conf, wf->name, map, map_n);
+      (void)verbose;
     }
   }
 
   *out_text = prev ? prev : strdup("");
   dag_map_free(map, map_n);
+  dag_ckpt_clear(conf, wf->name);
+  neo_run_record_end(1);
+  g_dag_resume = 0;
+  dag_present(wf->name, out_text);
   fprintf(stderr, "neo: run done dag=%s status=ok\n", wf->name);
   return 0;
 #endif
