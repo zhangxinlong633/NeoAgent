@@ -372,6 +372,24 @@ static int resolve_under_root(const char *root_real, const char *rel, char *full
 }
 #endif
 
+/* 路径被拒时的统一说明：带上当前沙箱根，并给出一步就能照做的做法。
+ * 只回一句 "path not allowed"，模型只能自己编一段解释倒给用户。 */
+static void append_path_denied(NeoBuf *result, const char *root_real, const char *rel) {
+  neo_buf_append(result, "ERROR: path not allowed: ", 0);
+  neo_json_escape(rel ? rel : "", result);
+  neo_buf_append(result, "（沙箱根是 ", 0);
+  neo_json_escape(root_real ? root_real : ".", result);
+  if (rel && rel[0] == '/')
+    neo_buf_append(result,
+                   "；绝对路径不读。若目标在根之外：用 `neo -C <目录> \"问题\"` 从那里运行"
+                   "（shell 里也可以先内建 cd 再问）。不要就此停下，也不要让用户手动搬仓库。",
+                   0);
+  else if (rel && strstr(rel, ".."))
+    neo_buf_append(result, "；不能含 ..。改用根下的相对路径。", 0);
+  else
+    neo_buf_append(result, "；路径越出根或落在禁写目录。改用根下的相对路径。", 0);
+}
+
 static int neo_host_eq_ci(const char *a, const char *b) {
   for (;;) {
     unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
@@ -552,8 +570,10 @@ static int tool_list_dir(const agent_config_t *conf, const char *root_real, cons
   struct dirent *e;
   if (extract_string_field(args_json, "path", rel, sizeof(rel)) != 0)
     return neo_buf_append(result, "ERROR: missing path", 0);
-  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0)
-    return neo_buf_append(result, "ERROR: path not allowed", 0);
+  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
+    append_path_denied(result, root_real, rel);
+    return 0;
+  }
   if (stat(full, &st) != 0 || !S_ISDIR(st.st_mode))
     return neo_buf_append(result, "ERROR: not a directory", 0);
   cap = conf->tools.list_dir_max_entries > 0 ? conf->tools.list_dir_max_entries : 256;
@@ -887,8 +907,10 @@ static int tool_read_file(const agent_config_t *conf, const char *root_real, con
   if (offset < 0) offset = 0;
   if (limit < 0) limit = 0;
   char full[PATH_MAX];
-  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0)
-    return neo_buf_append(result, "ERROR: path not allowed", 0);
+  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
+    append_path_denied(result, root_real, rel);
+    return 0;
+  }
   FILE *f = fopen(full, "rb");
   if (!f) {
     neo_buf_append(result, "ERROR: open failed: ", 0);
@@ -1077,7 +1099,8 @@ static int tool_append_file(const agent_config_t *conf, const char *root_real, c
   char full[PATH_MAX];
   if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
     free(content);
-    return neo_buf_append(result, "ERROR: path not allowed", 0);
+    append_path_denied(result, root_real, rel);
+    return 0;
   }
   FILE *f = fopen(full, "ab");
   if (!f) {
@@ -1108,8 +1131,10 @@ static int tool_stat_path(const agent_config_t *conf, const char *root_real, con
   (void)conf;
   if (extract_string_field(args_json, "path", rel, sizeof(rel)) != 0)
     return neo_buf_append(result, "ERROR: missing path", 0);
-  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0)
-    return neo_buf_append(result, "ERROR: path not allowed", 0);
+  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
+    append_path_denied(result, root_real, rel);
+    return 0;
+  }
   if (lstat(full, &st) != 0) {
     neo_buf_append(result, "ERROR: stat failed: ", 0);
     neo_json_escape(strerror(errno), result);
@@ -1204,8 +1229,10 @@ static int tool_mkdir(const agent_config_t *conf, const char *root_real, const c
     }
     return neo_buf_append(result, "ok", 0);
   }
-  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0)
-    return neo_buf_append(result, "ERROR: path not allowed", 0);
+  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
+    append_path_denied(result, root_real, rel);
+    return 0;
+  }
   if (mkdir(full, 0755) != 0) {
     neo_buf_append(result, "ERROR: mkdir failed: ", 0);
     neo_json_escape(strerror(errno), result);
@@ -1286,7 +1313,8 @@ static int tool_edit_file(const agent_config_t *conf, const char *root_real, con
   if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
     free(old_s);
     free(new_s);
-    return neo_buf_append(result, "ERROR: path not allowed", 0);
+    append_path_denied(result, root_real, rel);
+    return 0;
   }
   f = fopen(full, "rb");
   if (!f) {

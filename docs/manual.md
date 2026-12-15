@@ -38,7 +38,32 @@ cp config/config.json5.example config/config.json5
 
 测试：`make test`（不含可选的 `make test-prompts*`）。
 
-### 2.2 配置要点
+### 2.2 安装到系统
+
+```bash
+make install PREFIX="$HOME/.local"     # 装到 /usr/local 需要 sudo
+```
+
+装两样东西：
+
+1. `$(PREFIX)/bin/neo` —— 二进制；
+2. `$(PREFIX)/share/neo/` —— `capabilities/`、`dags/`、`scripts/`、`rules/`，以及一份示例配置。
+
+装完把这两行加进 shell 启动文件：
+
+```bash
+export NEO_HOME="$HOME/.local/share/neo"
+```
+
+之后在**任意项目目录**里 `neo "…"` 都能用：
+
+- 配置读 `$NEO_HOME/config/config.json5`（首次由示例生成，记得填 `model.api_key`）；
+- 资产（能力目录、DAG、脚本）先在当前目录找，找不到回退到 `$NEO_HOME`，再回退到配置文件所在仓库根 —— 所以配置里写相对名 `capabilities` / `dags` / `./scripts/tools/x.sh` 即可；
+- 沙箱 root 仍是**你运行 `neo` 的那个目录**，读写落在你的项目里，不会跑进安装目录。
+
+卸载：`make uninstall PREFIX="$HOME/.local"`。
+
+### 2.3 配置要点
 
 配置为 **JSON5 only**（见 [`migrate-json.md`](migrate-json.md)）。默认路径：`config/config.json5`，也可用 `-c` / `NEO_CONFIG`。
 
@@ -69,20 +94,33 @@ cp config/config.json5.example config/config.json5
 常用选项：
 
 1. `-c` / `--config` — 配置文件
-2. `-p` / `--profile` — 切换到 `config/profiles/NAME/`
-3. `-m` / `--model` — 覆盖模型名
-4. `-v` / `-d` — 详细 / 调试（stderr）；**`-D` 是 daemon**，不是 debug
-5. `-R` / `--render` — Markdown 渲染（**默认已开**）
-6. `--no-render` — 输出原文
-7. `-S` / `--session` — 会话 id（可 `a,b` 混合）；省略则用 `default`
-8. `-N` / `--session-new` — 归档 `default` 后新开
-9. `--session-list` / `--session-clear`
-10. `--role NAME` — 本轮角色（需配置 `roles`）
-11. `-j` / `--json` — OpenAI `chat.completion` JSON
-12. `-o` / `--output` — 聊天写回复/JSON；`plan`/`run` 写规划 DAG
-13. `-D` / `--daemon` — 同子命令 `daemon`（stdin 多轮）
+2. `-C` / `--chdir` — 先切到该目录再运行：沙箱 root 跟着走，配置仍按启动目录解析
+3. `-p` / `--profile` — 切换到 `config/profiles/NAME/`
+4. `-m` / `--model` — 覆盖模型名
+5. `-v` / `-d` — 详细 / 调试（stderr）；**`-D` 是 daemon**，不是 debug
+6. `-R` / `--render` — Markdown 渲染（**默认已开**）
+7. `--no-render` — 输出原文
+8. `-S` / `--session` — 会话 id（可 `a,b` 混合）；省略则用 `default`
+9. `-N` / `--session-new` — 归档 `default` 后新开
+10. `--session-list` / `--session-clear`
+11. `--role NAME` — 本轮角色（需配置 `roles`）
+12. `-j` / `--json` — OpenAI `chat.completion` JSON
+13. `-o` / `--output` — 聊天写回复/JSON；`plan`/`run` 写规划 DAG
+14. `-D` / `--daemon` — 同子命令 `daemon`（stdin 多轮）
 
 诊断与进度在 **stderr**；程序对接请用 stdout 或 `-o` 文件。
+
+### 3.1 分析工作目录之外的仓库
+
+读写类 builtin 只能访问 `capability_matrix.root`（默认是运行 `neo` 的目录）。要分析另一个仓库，用 `-C` 切过去，而不是把仓库搬进来：
+
+```bash
+neo -C /Users/me/git/other-repo "用 outline 看下结构，再说明它是什么"
+```
+
+`-C` 只改变沙箱根与 `.neo/` 的位置，配置仍按**启动时**的目录解析 —— 所以你在 A 仓库里配好的 `config/config.json5`（含 api_key、能力包）照常生效，只是读写落在 B 仓库。
+
+在 `neo shell` 里也可以直接 `cd /Users/me/git/other-repo`，沙箱根会跟着变。
 
 ---
 

@@ -2,9 +2,11 @@
 #include "capability_dir.h"
 #include "dag_dir.h"
 #include "yyjson.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MAX_STR 512
 #define MAX_PATHS 32
@@ -289,6 +291,69 @@ const dag_t *config_find_dag(const agent_config_t *c, const char *name) {
       return &c->dags[i];
   }
   return NULL;
+}
+
+/*
+ * 资产路径解析。按顺序尝试：
+ *   1. 原样（相对当前目录，或绝对路径）；
+ *   2. $NEO_HOME/<path>                       —— make install 的资产目录；
+ *   3. <配置文件所在目录的上一级>/<path>      —— 仓库布局（config/ 与 capabilities/ 同级），
+ *      也是 `neo -C /别的仓库 "…"` 时资产跟着配置走的那一条。
+ * 这样配置里可以写相对名 capabilities / dags / ./scripts/tools/x.sh。
+ */
+static char g_asset_root[PATH_MAX];
+
+void config_set_config_dir(const char *config_path) {
+  char dir[PATH_MAX];
+  char *slash;
+  g_asset_root[0] = '\0';
+  if (!config_path || !config_path[0]) return;
+  if (!realpath(config_path, dir)) return;
+  /* 先取文件所在目录，再退一级：config/config.json5 → 仓库或安装根。 */
+  slash = strrchr(dir, '/');
+  if (!slash) return;
+  *slash = '\0';
+  slash = strrchr(dir, '/');
+  if (!slash) {
+    snprintf(g_asset_root, sizeof(g_asset_root), "/");
+    return;
+  }
+  if (slash == dir) {
+    snprintf(g_asset_root, sizeof(g_asset_root), "/");
+    return;
+  }
+  *slash = '\0';
+  snprintf(g_asset_root, sizeof(g_asset_root), "%s", dir);
+}
+
+/* 先试 base/<rel>，成功则写出 realpath。 */
+static int try_asset_under(const char *base, const char *rel, char *out, size_t out_sz) {
+  char cand[PATH_MAX];
+  char resolved[PATH_MAX];
+  if (!base || !base[0]) return -1;
+  if (snprintf(cand, sizeof(cand), "%s/%s", base, rel) >= (int)sizeof(cand)) return -1;
+  if (!realpath(cand, resolved)) return -1;
+  if (strlen(resolved) + 1 > out_sz) return -1;
+  memcpy(out, resolved, strlen(resolved) + 1);
+  return 0;
+}
+
+int config_resolve_asset(const char *path, char *out, size_t out_sz) {
+  char resolved[PATH_MAX];
+  const char *home;
+  const char *rel = path;
+  if (!path || !path[0] || !out || out_sz == 0) return -1;
+  if (realpath(path, resolved)) {
+    if (strlen(resolved) + 1 > out_sz) return -1;
+    memcpy(out, resolved, strlen(resolved) + 1);
+    return 0;
+  }
+  /* "./scripts/tools/x.sh" 与 "scripts/tools/x.sh" 在资产根下等价。 */
+  while (rel[0] == '.' && rel[1] == '/') rel += 2;
+  home = getenv("NEO_HOME");
+  if (try_asset_under(home, rel, out, out_sz) == 0) return 0;
+  if (try_asset_under(g_asset_root, rel, out, out_sz) == 0) return 0;
+  return -1;
 }
 
 static int validate_tool_commands(agent_config_t *c) {
@@ -1128,6 +1193,7 @@ int config_load_file(agent_config_t *c, const char *path) {
   c->session_max_turns = 10;
 
   memset(&err, 0, sizeof(err));
+  config_set_config_dir(path);
   doc = yyjson_read_file(path, YYJSON_READ_JSON5, NULL, &err);
   if (!doc) {
     fprintf(stderr, "neo: JSON5 parse error in %s: %s (at %zu)\n", path,

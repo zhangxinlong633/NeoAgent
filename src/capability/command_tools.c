@@ -107,13 +107,35 @@ static int resolve_argv0(const char *root_real, const char *argv0, char *out, si
 
   if (snprintf(joined, sizeof(joined), "%s/%s", root_real, argv0) >= (int)sizeof(joined))
     return -1;
-  if (!realpath(joined, resolved)) return -1;
-  root_len = strlen(root_real);
-  if (strncmp(resolved, root_real, root_len) != 0) return -1;
-  if (resolved[root_len] != '\0' && resolved[root_len] != '/') return -1;
-  if (strlen(resolved) + 1 > out_sz) return -1;
-  memcpy(out, resolved, strlen(resolved) + 1);
-  return 0;
+  if (realpath(joined, resolved)) {
+    root_len = strlen(root_real);
+    if (strncmp(resolved, root_real, root_len) != 0) return -1;
+    if (resolved[root_len] != '\0' && resolved[root_len] != '/') return -1;
+    if (strlen(resolved) + 1 > out_sz) return -1;
+    memcpy(out, resolved, strlen(resolved) + 1);
+    return 0;
+  }
+  /* 安装后资产不在运行目录：回退到 NEO_HOME 下的同名相对路径。
+   * 此时沙箱边界从 root 换成 NEO_HOME —— 脚本本来就是随 Neo 一起装的可信资产。 */
+  {
+    char home_abs[PATH_MAX];
+    if (config_resolve_asset(argv0, home_abs, sizeof(home_abs)) == 0) {
+      const char *home = getenv("NEO_HOME");
+      if (home && home[0]) {
+        char home_real[PATH_MAX];
+        if (realpath(home, home_real)) {
+          size_t hl = strlen(home_real);
+          if (strncmp(home_abs, home_real, hl) == 0 &&
+              (home_abs[hl] == '\0' || home_abs[hl] == '/')) {
+            if (strlen(home_abs) + 1 > out_sz) return -1;
+            memcpy(out, home_abs, strlen(home_abs) + 1);
+            return 0;
+          }
+        }
+      }
+    }
+  }
+  return -1;
 }
 
 static char *dup_err(const char *msg) {

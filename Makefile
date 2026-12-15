@@ -7,6 +7,10 @@
 
 CC      = cc
 OBJDIR  = build
+PREFIX  ?= /usr/local
+BINDIR  ?= $(PREFIX)/bin
+NEO_SHARE ?= $(PREFIX)/share/neo
+INSTALL ?= install
 INCLUDES = -Isrc/core -Isrc/llm -Isrc/capability -Isrc/dag -Isrc/memory -Isrc/vendor
 CFLAGS  = -O2 -Wall -Wextra $(INCLUDES)
 LDFLAGS = -lm
@@ -218,4 +222,41 @@ test-prompts-dry:
 test-prompts: test-prompts-unit
 	python3 tests/prompts/runner/run.py --corpus tests/prompts/corpus --limit 50 --out tests/prompts/reports
 
-.PHONY: clean test test-cli test-prompts test-prompts-unit test-prompts-dry
+.PHONY: clean test test-cli test-prompts test-prompts-unit test-prompts-dry install uninstall
+
+# 安装：二进制进 $(BINDIR)，资产进 $(NEO_SHARE)。
+# 装好后 export NEO_HOME=$(NEO_SHARE) 即可在任意项目目录里跑：
+# 相对资产路径（capabilities / dags / ./scripts/tools/...）先在运行目录找，
+# 找不到就回退到 $NEO_HOME 下。沙箱 root 始终是「运行 neo 的目录」。
+# 不写配置、不改仓库文件：配置仍由用户自己给（NEO_CONFIG 或当前目录）。
+install: neo
+	$(INSTALL) -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(NEO_SHARE)"
+	$(INSTALL) -m 0755 neo "$(DESTDIR)$(BINDIR)/neo"
+	rm -rf "$(DESTDIR)$(NEO_SHARE)/capabilities" "$(DESTDIR)$(NEO_SHARE)/dags" \
+		"$(DESTDIR)$(NEO_SHARE)/scripts" "$(DESTDIR)$(NEO_SHARE)/rules"
+	cp -R capabilities dags scripts rules "$(DESTDIR)$(NEO_SHARE)/"
+	rm -rf "$(DESTDIR)$(NEO_SHARE)/capabilities/industry" \
+		"$(DESTDIR)$(NEO_SHARE)/dags/industry"
+	mkdir -p "$(DESTDIR)$(NEO_SHARE)/capabilities/proposed" \
+		"$(DESTDIR)$(NEO_SHARE)/dags/proposed" \
+		"$(DESTDIR)$(NEO_SHARE)/config"
+	@# 配置：已有就保留（不冲掉 api_key）；否则由示例生成，并说明要填 api_key。
+	@# 资产写成相对名即可 —— 当前目录找不到时会回退到 $NEO_HOME。
+	@if [ -f "$(DESTDIR)$(NEO_SHARE)/config/config.json5" ]; then \
+		echo "keep existing $(DESTDIR)$(NEO_SHARE)/config/config.json5"; \
+	else \
+		cp config/config.json5.example "$(DESTDIR)$(NEO_SHARE)/config/config.json5"; \
+		echo "wrote $(DESTDIR)$(NEO_SHARE)/config/config.json5 — 记得填 model.base_url / name / api_key"; \
+	fi
+	@echo ""
+	@echo "installed: $(DESTDIR)$(BINDIR)/neo"
+	@echo "assets:    $(DESTDIR)$(NEO_SHARE)"
+	@echo ""
+	@echo "加进 shell 启动文件（如 ~/.zshrc）："
+	@echo "  export NEO_HOME=$(NEO_SHARE)"
+	@echo "然后在任意项目目录里直接 neo \"...\"；配置读 \$$NEO_HOME/config/config.json5。"
+	@echo "若想用别处的配置：export NEO_CONFIG=/path/to/config.json5"
+
+uninstall:
+	rm -f "$(DESTDIR)$(BINDIR)/neo"
+	rm -rf "$(DESTDIR)$(NEO_SHARE)"

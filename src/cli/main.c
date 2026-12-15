@@ -16,6 +16,7 @@
 #include "dag.h"
 #include "yyjson.h"
 #include <limits.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,6 +73,7 @@ static void print_usage(const char *prog) {
   fprintf(stderr, "       %s [OPTIONS] memory store \"note\"\n", prog);
   fprintf(stderr, "Options:\n");
   fprintf(stderr, "  -c, --config PATH   Config file (default: config/config.json5)\n");
+  fprintf(stderr, "  -C, --chdir DIR     Run as if started in DIR (sandbox root; config still found)\n");
   fprintf(stderr, "  -p, --profile NAME  Use config/profiles/NAME/ (fallback: profiles/NAME/)\n");
   fprintf(stderr, "  -m, --model NAME    Override model name\n");
   fprintf(stderr, "  -d, --debug         Print system prompt, user message and request params to stderr\n");
@@ -325,10 +327,27 @@ static int cmd_memory_store(agent_config_t *conf, const char *text) {
   return 0;
 }
 
-/* Prefer config/ layout; keep repo-root paths as fallback. */
+/* Prefer config/ layout; keep repo-root paths as fallback.
+ * NEO_HOME 指向安装目录（make install 的 share 目录）时优先用它的配置，
+ * 这样装好的 neo 在任意项目目录里都能找到配置与资产。 */
+const char *neo_home(void) {
+  const char *h = getenv("NEO_HOME");
+  return (h && h[0]) ? h : NULL;
+}
+
 static const char *neo_default_config_path(void) {
+  static char home_cfg[PATH_MAX];
+  const char *home = neo_home();
+  if (home) {
+    snprintf(home_cfg, sizeof(home_cfg), "%s/config/config.json5", home);
+    if (access(home_cfg, R_OK) == 0) return home_cfg;
+  }
   if (access("config/config.json5", R_OK) == 0) return "config/config.json5";
   if (access("config.json5", R_OK) == 0) return "config.json5";
+  if (home) {
+    snprintf(home_cfg, sizeof(home_cfg), "%s/config/config.json5", home);
+    return home_cfg;
+  }
   return "config/config.json5";
 }
 
@@ -397,8 +416,76 @@ int main(int argc, char **argv) {
   int config_set = 0;
   char profile_dir[PATH_MAX];
   int used_profile = 0;
+  const char *chdir_to = NULL;
+  char config_abs[PATH_MAX];
+
+  /* 先扫 -C/--chdir、-c/--config、-p/--profile。
+   * 顺序很重要：配置与 profile 都按「运行 neo 时的当前目录」解析，
+   * 所以要在真正 chdir 之前把它们定成绝对路径，否则 -C 之后就读不到了。 */
+  {
+    const char *cfg_arg = NULL;
+    const char *prof_arg = NULL;
+    int i;
+    for (i = 1; i + 1 < argc; i++) {
+      if (strcmp(argv[i], "--chdir") == 0 || strcmp(argv[i], "-C") == 0) {
+        if (!chdir_to) chdir_to = argv[i + 1];
+        i++;
+        continue;
+      }
+      if (strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) {
+        if (!cfg_arg) cfg_arg = argv[i + 1];
+        i++;
+        continue;
+      }
+      if (strcmp(argv[i], "-p") == 0 || strcmp(argv[i], "--profile") == 0) {
+        if (!prof_arg) prof_arg = argv[i + 1];
+        i++;
+        continue;
+      }
+      /* 跳过其它需要值的选项，避免把它们的值当成上面三个 */
+      if (strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "--model") == 0 ||
+          strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0 ||
+          strcmp(argv[i], "-S") == 0 || strcmp(argv[i], "--session") == 0 ||
+          strcmp(argv[i], "--role") == 0 || strcmp(argv[i], "--steps") == 0 ||
+          strcmp(argv[i], "--socket") == 0) {
+        i++;
+      }
+    }
+    if (prof_arg) {
+      profile = prof_arg;
+      /* 注意：不要在这里置 config_set。profile 目录里的 neo.json5 才是它的配置，
+       * 置了标记反而会挡住下面 `config_path = "neo.json5"` 的默认行为。 */
+    }
+    if (cfg_arg) {
+      config_path = cfg_arg;
+      config_set = 1;
+    }
+  }
+
+  /* 把配置与 profile 目录钉成绝对路径（存在的前提下），再 chdir。
+   * 这样 `neo -C /别的仓库 "…"` 仍用你原来的配置（含 api_key）。 */
+  if (!config_path || !config_path[0]) {
+    const char *def = neo_default_config_path();
+    if (def && realpath(def, config_abs)) config_path = config_abs;
+    else config_path = def;
+  }
+  if (config_path && config_path[0] != '/' && config_path[0]) {
+    /* 还不存在（首次运行）时也按原目录拼绝对路径，保证 -C 后仍指向同一处 */
+    char cwd0[PATH_MAX];
+    if (getcwd(cwd0, sizeof(cwd0)) &&
+        snprintf(config_abs, sizeof(config_abs), "%s/%s", cwd0, config_path) <
+            (int)sizeof(config_abs))
+      config_path = config_abs;
+  }
+
+  if (chdir_to) {
+    if (chdir(chdir_to) != 0) {
+      fprintf(stderr, "neo: cannot chdir to %s: %s\n", chdir_to, strerror(errno));
+      return 1;
+    }
+  }
+
   if (!config_path || !config_path[0]) config_path = neo_default_config_path();
-  else config_set = 1;
   const char *model_override = NULL;
   int arg_start = 1;
 
@@ -446,6 +533,14 @@ int main(int argc, char **argv) {
     if (strcmp(argv[arg_start], "--model") == 0 || strcmp(argv[arg_start], "-m") == 0) {
       if (arg_start + 1 >= argc) { fprintf(stderr, "neo: --model requires NAME\n"); return 1; }
       model_override = argv[arg_start + 1];
+      arg_start += 2;
+      continue;
+    }
+    /* 先切到目标目录再读配置：沙箱 root 与 .neo/ 都跟着走，
+     * 这样 `neo -C /别的仓库 "分析一下"` 不必先手动 cd。 */
+    if (strcmp(argv[arg_start], "--chdir") == 0 || strcmp(argv[arg_start], "-C") == 0) {
+      if (arg_start + 1 >= argc) { fprintf(stderr, "neo: --chdir requires DIR\n"); return 1; }
+      chdir_to = argv[arg_start + 1];
       arg_start += 2;
       continue;
     }
@@ -927,6 +1022,9 @@ int main(int argc, char **argv) {
             "Capabilities below are executed by Neo (Capability Matrix). "
             "Prefer tool calls / existing DAGs over inventing shell. "
             "Path tools are relative to capability_matrix.root (no leading /, no `..`). "
+            "If the user names a directory outside that root, do not list options or ask them to move "
+            "repos around: answer with one line giving the exact command to run from that directory, "
+            "such as `neo -C /abs/path \"their question\"`. "
             "Command argv[0] may be relative under root or an absolute allowlisted path. "
             "http_get (when listed) is HTTPS-only with host allowlist and follows up to 3 same-allowlist redirects.\n"
             "After tools, reply with only what the user asked for. "

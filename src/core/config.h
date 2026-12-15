@@ -1,6 +1,8 @@
 #ifndef NEO_CONFIG_H
 #define NEO_CONFIG_H
 
+#include <stddef.h>
+
 typedef struct yyjson_val yyjson_val;
 
 typedef struct {
@@ -197,6 +199,18 @@ int config_load_file(agent_config_t *c, const char *path);
 void config_apply_env(agent_config_t *c);
 const dag_t *config_find_dag(const agent_config_t *c, const char *name);
 const neo_role_t *config_find_role(const agent_config_t *c, const char *name);
+
+/*
+ * 解析资产路径（能力目录 / DAG 目录 / 脚本）。
+ * 先按给定路径（相对当前目录或绝对）解析；失败且设了 NEO_HOME 时，
+ * 再按 "$NEO_HOME/<path>" 试一次。这样 `make install` 之后，配置里
+ * 仍可写相对名 capabilities / dags / ./scripts/tools/x.sh。
+ * 成功返回 0 并把 realpath 写进 out。
+ */
+int config_resolve_asset(const char *path, char *out, size_t out_sz);
+
+/* 记录配置文件所在目录，供相对资产路径回退（`neo -C` 换目录时用）。 */
+void config_set_config_dir(const char *config_path);
 
 /* 追加单个 workflow 对象（内联数组或目录文件共用）。err_ctx 用于错误路径文案。 */
 int config_append_dag_val(agent_config_t *c, yyjson_val *wobj, const char *err_ctx);

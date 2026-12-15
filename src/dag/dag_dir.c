@@ -172,11 +172,12 @@ int dag_dir_load_into_config(agent_config_t *conf) {
 
   if (!conf || !conf->dag_directory || !conf->dag_directory[0]) return 0;
   dir = conf->dag_directory;
-  if (dir[0] == '/' || strstr(dir, "..")) {
-    fprintf(stderr, "neo: dag_directory must be a relative path without ..\n");
+  /* 同能力目录：相对或绝对都行（安装后资产在 share 下），但禁止 ".."。 */
+  if (strstr(dir, "..")) {
+    fprintf(stderr, "neo: dag_directory must not contain ..\n");
     return -1;
   }
-  if (!realpath(dir, dir_abs)) {
+  if (config_resolve_asset(dir, dir_abs, sizeof(dir_abs)) != 0) {
     fprintf(stderr, "neo: dag_directory realpath failed for %s: %s\n", dir, strerror(errno));
     return -1;
   }

@@ -521,18 +521,14 @@ int capability_dir_load_into_config(agent_config_t *conf) {
 
   if (!conf || !conf->tools.directory || !conf->tools.directory[0]) return 0;
   dir = conf->tools.directory;
-  if (!path_safe_rel(dir) && strcmp(dir, ".") != 0) {
-    /* allow relative paths only (including nested like caps/v1) */
-    if (dir[0] == '/') {
-      fprintf(stderr, "neo: capability_matrix.directory must be relative\n");
-      return -1;
-    }
-    if (strstr(dir, "..")) {
-      fprintf(stderr, "neo: capability_matrix.directory must not contain ..\n");
-      return -1;
-    }
+  /* 允许相对路径（相对当前目录，含 caps/v1 这类嵌套），也允许绝对路径：
+   * 安装到系统后资产不在工作目录里，只能靠绝对路径指过去。
+   * 两者都禁止 ".." —— 能力目录本身就是白名单，不能顺着它爬出边界。 */
+  if (strstr(dir, "..")) {
+    fprintf(stderr, "neo: capability_matrix.directory must not contain ..\n");
+    return -1;
   }
-  if (!realpath(dir, dir_abs)) {
+  if (config_resolve_asset(dir, dir_abs, sizeof(dir_abs)) != 0) {
     fprintf(stderr, "neo: capability_matrix.directory realpath failed for %s: %s\n", dir,
             strerror(errno));
     return -1;
