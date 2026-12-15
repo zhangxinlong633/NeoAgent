@@ -2,6 +2,10 @@
  * Daemon mode: stdin loop or Unix socket server, with session history.
  * 交互式 stdin（TTY）会加 User>/neo> 提示符，并对助手回复做 Markdown 渲染。
  */
+/* glibc 默认不暴露 wcwidth（XSI）；macOS 自带声明。放在所有 include 之前。 */
+#if !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "agent_tools.h"
 #include "capability_matrix.h"
 #include "config.h"
