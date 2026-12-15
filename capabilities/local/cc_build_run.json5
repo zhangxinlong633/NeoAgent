@@ -1,9 +1,10 @@
 {
   name: "cc_build_run",
-  description: "Compile a C source file under the workspace root with the local C compiler and run the resulting binary, returning its stdout/stderr and exit code.",
+  description: "Compile one or more C source files under the workspace root with the local C compiler and run the resulting binary, returning its stdout/stderr and exit code.",
   when: [
     "User asks to write and run a C program (hello world, small snippet, exercise)",
     "Need to verify that a .c file compiles and what it prints",
+    "A multi-file C project must be built before claiming it works: pass sources plus include dirs",
   ],
   when_not: [
     "Non-C languages (use an appropriate toolchain capability instead)",
@@ -11,7 +12,7 @@
     "Untrusted code that must not execute on this machine",
   ],
   tags: ["c", "compile", "run", "local"],
-  outcome: "Prints compiler path, binary path, exit code, then the program's stdout (and stderr if any).",
+  outcome: "Prints compiler path, sources, binary path, exit code, then the program's stdout (and stderr if any).",
   requires: [],
   argv: ["./scripts/tools/cc_build_run.sh"],
   timeout_sec: 90,
@@ -22,7 +23,18 @@
     properties: {
       source: {
         type: "string",
-        description: "Relative path to the .c file under the workspace root, e.g. hello.c",
+        description: "Relative path to a single .c file, e.g. hello.c. Use sources instead for multi-file projects.",
+      },
+      sources: {
+        type: "array",
+        items: { type: "string" },
+        description:
+          "Relative paths of every .c file to compile together, e.g. [\"src/main.c\",\"src/math_ops.c\"]. Each file's own directory is added to the include path automatically.",
+      },
+      include: {
+        type: "array",
+        items: { type: "string" },
+        description: "Extra relative include directories (-I), e.g. [\"src\"].",
       },
       args: {
         type: "array",
@@ -30,6 +42,5 @@
         description: "Optional argv passed to the compiled program",
       },
     },
-    required: ["source"],
   },
 }

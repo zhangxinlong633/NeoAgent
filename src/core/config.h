@@ -89,7 +89,7 @@ typedef struct {
 typedef struct {
   int enabled;       /* 0 关，1 开（root 下路径类 builtin） */
   char *root;        /* 沙箱根目录（默认 "."） */
-  int max_rounds;    /* tool API 最大轮次（默认 16） */
+  int max_rounds;    /* tool API 最大轮次（默认 1600） */
   int max_read_bytes; /* 单次 read_file 上限（默认 262144） */
   int list_dir_max_entries; /* list_dir 返回名数量上限 */
   int offload_bytes;        /* 工具结果超过则卸到 .neo/offload；0 关闭。默认 16384 */

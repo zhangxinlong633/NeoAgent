@@ -12,6 +12,7 @@ typedef struct neo_http_response {
   char *body;     /* 堆上副本，可为 NULL；调用方 neo_http_response_free */
   size_t body_len;
   long status;    /* HTTP 状态码；传输失败时为 0 */
+  char *location; /* 3xx 的 Location 原值（可能为相对路径）；可为 NULL */
 } neo_http_response_t;
 
 void neo_http_response_free(neo_http_response_t *r);

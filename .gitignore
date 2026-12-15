@@ -58,3 +58,6 @@ tests/fixtures/cap_pack/proposed/*.json5
 
 tests/prompts/reports/
 tests/prompts/gaps/drafts/
+
+# apply_patch / write_file 的临时文件（rename 前的中转文件）
+*.neotmp

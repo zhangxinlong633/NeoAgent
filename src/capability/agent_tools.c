@@ -21,12 +21,16 @@
 #include <strings.h>
 #if defined(__APPLE__) || defined(__linux__)
 #include <dirent.h>
+#include <regex.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 #define NEO_MAX_TOOLS_PER_TURN 16
 #define NEO_BODY_INIT (256 * 1024)
+
+/* 定义在文件末尾（万能兜底），分发处要先看到原型。 */
+int capability_dir_universal(const agent_config_t *conf, const char *args_json, char **out_text);
 
 typedef struct {
   char *s;
@@ -198,6 +202,32 @@ static int extract_bool_field_opt(const char *obj, const char *key, int *out_val
     return -1;
   }
   *out_val = yyjson_get_bool(v) ? 1 : 0;
+  yyjson_doc_free(doc);
+  return 0;
+}
+
+/* 可选整数；缺省返回 0 且 *out_val 不变，类型不对返回 -1。 */
+static int extract_int_field_opt(const char *obj, const char *key, long *out_val) {
+  yyjson_doc *doc;
+  yyjson_val *root, *v;
+  if (!obj || !key || !out_val) return -1;
+  doc = yyjson_read(obj, strlen(obj), 0);
+  if (!doc) return -1;
+  root = yyjson_doc_get_root(doc);
+  if (!yyjson_is_obj(root)) {
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  v = yyjson_obj_get(root, key);
+  if (!v) {
+    yyjson_doc_free(doc);
+    return 0;
+  }
+  if (!yyjson_is_int(v) && !yyjson_is_uint(v)) {
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  *out_val = (long)yyjson_get_sint(v);
   yyjson_doc_free(doc);
   return 0;
 }
@@ -376,15 +406,25 @@ static int http_host_in_allowlist(const char *host, const char *csv) {
 
 static int url_https_extract_host(const char *url, char *host, size_t hostcap) {
   const char *p;
+  const char *auth_end;
   const char *at;
-  const char *slash;
   const char *end;
   size_t n;
   if (strncmp(url, "https://", 8) != 0) return -1;
   p = url + 8;
-  at = strchr(p, '@');
-  slash = strchr(p, '/');
-  if (at != NULL && (slash == NULL || at < slash)) p = at + 1;
+  /* 先界定 authority 段（到 / ? # 为止），再在里面找 userinfo 的 '@'。
+   * 必须在段内找：否则 https://evil.example?u=@allowed.example 会被解析成
+   * allowed.example，而实际请求打到 evil.example —— 白名单被绕过。 */
+  auth_end = p;
+  while (*auth_end != '\0' && *auth_end != '/' && *auth_end != '?' && *auth_end != '#') auth_end++;
+  at = NULL;
+  {
+    const char *q;
+    for (q = p; q < auth_end; q++) {
+      if (*q == '@') at = q; /* 取最后一个 '@'，与浏览器语义一致 */
+    }
+  }
+  if (at != NULL) p = at + 1;
   end = p;
   while (*end != '\0' && *end != '/' && *end != '?' && *end != '#') end++;
   n = (size_t)(end - p);
@@ -399,11 +439,45 @@ static int url_https_extract_host(const char *url, char *host, size_t hostcap) {
   return 0;
 }
 
+/* 把 3xx 的 Location 解析成绝对 URL。
+ * 支持 https 绝对地址与以 / 开头的同站路径；其余（http://、//host、相对路径）一律拒绝，
+ * 避免顺着跳转跑出白名单或降级到明文。成功返回 0。 */
+static int http_resolve_location(const char *base, const char *loc, char *out, size_t out_cap) {
+  char basehost[256];
+  const char *p;
+  size_t plen;
+  if (!base || !loc || !out || out_cap < 16) return -1;
+  if (strncmp(loc, "https://", 8) == 0) {
+    if (strlen(loc) + 1 > out_cap) return -1;
+    memcpy(out, loc, strlen(loc) + 1);
+    return 0;
+  }
+  if (loc[0] != '/' || loc[1] == '/') return -1;
+  if (url_https_extract_host(base, basehost, sizeof(basehost)) != 0) return -1;
+  /* base 到 host+port 结束处，保留端口。 */
+  p = strstr(base, "://");
+  if (!p) return -1;
+  p += 3;
+  plen = strcspn(p, "/?#");
+  if ((size_t)(p - base) + plen + strlen(loc) + 1 > out_cap) return -1;
+  {
+    size_t pre = (size_t)(p - base) + plen;
+    memcpy(out, base, pre);
+    memcpy(out + pre, loc, strlen(loc) + 1);
+  }
+  return 0;
+}
+
+#define HTTP_MAX_REDIRECTS 3
+
 static int tool_http_get(const agent_config_t *conf, const char *args_json, NeoBuf *result) {
   char urlbuf[2048];
+  char cur[2048];
+  char next[2048];
   char host[256];
   neo_http_response_t hr;
   size_t max_bytes;
+  int hop;
   if (!conf->tools.http_fetch_enabled || conf->tools.http_allow_hosts == NULL || conf->tools.http_allow_hosts[0] == '\0')
     return neo_buf_append(result, "ERROR: http_get disabled (set http_fetch_enabled: true and http_allow_hosts)", 0);
   if (extract_string_field(args_json, "url", urlbuf, sizeof(urlbuf)) != 0)
@@ -414,10 +488,46 @@ static int tool_http_get(const agent_config_t *conf, const char *args_json, NeoB
     return neo_buf_append(result, "ERROR: host not in tools.http_allow_hosts", 0);
 
   max_bytes = (size_t)(conf->tools.http_fetch_max_bytes > 0 ? conf->tools.http_fetch_max_bytes : 262144);
-  memset(&hr, 0, sizeof(hr));
-  if (neo_http_get(urlbuf, max_bytes, 30, &hr) != 0) {
+  snprintf(cur, sizeof(cur), "%s", urlbuf);
+
+  /* 逐跳跟随 3xx：每一跳都重新过 https + 主机白名单，不跟随就永远拿不到跳转后的正文。 */
+  for (hop = 0;; hop++) {
+    memset(&hr, 0, sizeof(hr));
+    if (neo_http_get(cur, max_bytes, 30, &hr) != 0) {
+      neo_http_response_free(&hr);
+      return neo_buf_append(result, "ERROR: http request failed", 0);
+    }
+    if (hr.status < 300 || hr.status >= 400 || !hr.location) break;
+    if (hop >= HTTP_MAX_REDIRECTS) {
+      neo_http_response_free(&hr);
+      return neo_buf_append(result, "ERROR: too many redirects (limit 3)", 0);
+    }
+    if (http_resolve_location(cur, hr.location, next, sizeof(next)) != 0) {
+      /* 先拿 location 文案再 free，否则日志里恒为空。 */
+      char locbuf[512];
+      snprintf(locbuf, sizeof(locbuf), "%s", hr.location ? hr.location : "");
+      neo_http_response_free(&hr);
+      neo_buf_append(result, "ERROR: cannot follow redirect: ", 0);
+      neo_buf_append(result, locbuf, 0);
+      neo_buf_append(result, "（只跟随 https 绝对地址或同站 / 路径）", 0);
+      return 0;
+    }
+    if (url_https_extract_host(next, host, sizeof(host)) != 0 ||
+        !http_host_in_allowlist(host, conf->tools.http_allow_hosts)) {
+      neo_http_response_free(&hr);
+      neo_buf_append(result, "ERROR: redirect target not allowed: ", 0);
+      neo_buf_append(result, next, 0);
+      return 0;
+    }
+    fprintf(stderr, "neo tool: http_get redirect -> %s\n", next);
+    snprintf(cur, sizeof(cur), "%s", next);
     neo_http_response_free(&hr);
-    return neo_buf_append(result, "ERROR: http request failed", 0);
+  }
+
+  if (hop > 0) {
+    char hb[64];
+    snprintf(hb, sizeof(hb), "redirects: %d\n", hop);
+    neo_buf_append(result, hb, 0);
   }
   neo_buf_append(result, "HTTP ", 0);
   {
@@ -488,34 +598,113 @@ static int grep_name_ok(const char *name, const char *glob) {
   return strcmp(name, glob) == 0;
 }
 
-static int grep_file(const char *full, const char *rel_display, const char *pattern, int *left,
+/* grep 的匹配选项：字面量或 POSIX 正则，可带前后文行数。 */
+typedef struct {
+  const char *text; /* 字面量（regex=0） */
+  regex_t re;       /* regex=1 时有效 */
+  int use_regex;
+  int context; /* 匹配行前后各多带几行 */
+} grep_opt_t;
+
+static int grep_line_match(const grep_opt_t *opt, const char *line) {
+  if (!opt) return 0;
+  if (opt->use_regex) return regexec(&opt->re, line, 0, NULL, 0) == 0;
+  return strstr(line, opt->text) != NULL;
+}
+
+static int grep_file(const char *full, const char *rel_display, const grep_opt_t *opt, int *left,
                      NeoBuf *result) {
   FILE *f;
-  char line[4096];
+  char line[8192];
   int lineno = 0;
+  int last_printed = 0; /* 上一行已输出的行号，用于插分隔与避免重复 */
+  /* 环形缓冲：存最近 ctx 行，命中时回头补上文。 */
+  int ctx = opt ? opt->context : 0;
+  char **ring = NULL;
+  int ring_cap = 0, ring_n = 0, ring_start = 0;
+  int after_left = 0;
+  int i;
+
   if (*left <= 0) return 0;
+  if (ctx > 0) {
+    ring_cap = ctx;
+    ring = calloc((size_t)ring_cap, sizeof(char *));
+    if (!ring) return 0;
+  }
   f = fopen(full, "rb");
-  if (!f) return 0;
+  if (!f) {
+    free(ring);
+    return 0;
+  }
   while (*left > 0 && fgets(line, sizeof(line), f)) {
+    size_t L;
+    int matched;
     lineno++;
-    if (strstr(line, pattern)) {
+    L = strlen(line);
+    while (L > 0 && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = '\0';
+    matched = grep_line_match(opt, line);
+
+    if (matched) {
       char hdr[PATH_MAX + 64];
-      size_t L = strlen(line);
-      while (L > 0 && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = '\0';
+      /* 上下文之间用 "--" 分隔，便于区分不连续的片段。 */
+      if (last_printed && lineno - last_printed > 1) {
+        if (neo_buf_append(result, "--\n", 0) != 0) goto fail;
+      }
+      /* 先补上文（环形缓冲里尚未打印的部分）。 */
+      for (i = 0; i < ring_n; i++) {
+        int idx = (ring_start + i) % ring_cap;
+        int ln = lineno - ring_n + i;
+        if (!ring[idx] || ln <= last_printed) continue;
+        {
+          char hdr2[PATH_MAX + 64];
+          snprintf(hdr2, sizeof(hdr2), "%s-%d-", rel_display, ln);
+          if (neo_buf_append(result, hdr2, 0) != 0 || neo_buf_append(result, ring[idx], 0) != 0 ||
+              neo_buf_append(result, "\n", 1) != 0)
+            goto fail;
+          last_printed = ln;
+        }
+      }
       snprintf(hdr, sizeof(hdr), "%s:%d:", rel_display, lineno);
       if (neo_buf_append(result, hdr, 0) != 0 || neo_buf_append(result, line, 0) != 0 ||
-          neo_buf_append(result, "\n", 1) != 0) {
-        fclose(f);
-        return -1;
-      }
+          neo_buf_append(result, "\n", 1) != 0)
+        goto fail;
+      last_printed = lineno;
       (*left)--;
+      after_left = ctx;
+    } else if (after_left > 0) {
+      char hdr[PATH_MAX + 64];
+      snprintf(hdr, sizeof(hdr), "%s-%d-", rel_display, lineno);
+      if (neo_buf_append(result, hdr, 0) != 0 || neo_buf_append(result, line, 0) != 0 ||
+          neo_buf_append(result, "\n", 1) != 0)
+        goto fail;
+      last_printed = lineno;
+      after_left--;
+    }
+
+    if (ctx > 0) {
+      /* 维护环形缓冲（未打印的行作为潜在上文）。 */
+      if (ring_n < ring_cap) {
+        ring[(ring_start + ring_n) % ring_cap] = strdup(line);
+        ring_n++;
+      } else {
+        free(ring[ring_start]);
+        ring[ring_start] = strdup(line);
+        ring_start = (ring_start + 1) % ring_cap;
+      }
     }
   }
   fclose(f);
+  for (i = 0; i < ring_n; i++) free(ring[(ring_start + i) % ring_cap]);
+  free(ring);
   return 0;
+fail:
+  fclose(f);
+  for (i = 0; i < ring_n; i++) free(ring[(ring_start + i) % ring_cap]);
+  free(ring);
+  return -1;
 }
 
-static int grep_walk(const char *root_real, const char *rel, const char *pattern, const char *glob,
+static int grep_walk(const char *root_real, const char *rel, const grep_opt_t *opt, const char *glob,
                      int *left, int depth, NeoBuf *result) {
   char full[PATH_MAX];
   DIR *d;
@@ -528,7 +717,7 @@ static int grep_walk(const char *root_real, const char *rel, const char *pattern
     const char *base = strrchr(rel, '/');
     base = base ? base + 1 : rel;
     if (!grep_name_ok(base, glob)) return 0;
-    return grep_file(full, rel, pattern, left, result);
+    return grep_file(full, rel, opt, left, result);
   }
   if (!S_ISDIR(st.st_mode)) return 0;
   d = opendir(full);
@@ -541,11 +730,11 @@ static int grep_walk(const char *root_real, const char *rel, const char *pattern
       continue;
     /* normalize "./foo" */
     if (strncmp(child_rel, "./", 2) == 0) {
-      if (grep_walk(root_real, child_rel + 2, pattern, glob, left, depth + 1, result) != 0) {
+      if (grep_walk(root_real, child_rel + 2, opt, glob, left, depth + 1, result) != 0) {
         closedir(d);
         return -1;
       }
-    } else if (grep_walk(root_real, child_rel, pattern, glob, left, depth + 1, result) != 0) {
+    } else if (grep_walk(root_real, child_rel, opt, glob, left, depth + 1, result) != 0) {
       closedir(d);
       return -1;
     }
@@ -559,15 +748,41 @@ static int tool_grep(const agent_config_t *conf, const char *root_real, const ch
   char pattern[512];
   char path[PATH_MAX];
   char glob[256];
+  long ctx = 0;
   int left = 50;
+  int use_regex = 0;
+  grep_opt_t opt;
   (void)conf;
+  memset(&opt, 0, sizeof(opt));
   if (extract_string_field(args_json, "pattern", pattern, sizeof(pattern)) != 0 || !pattern[0])
     return neo_buf_append(result, "ERROR: missing pattern", 0);
   if (extract_string_field(args_json, "path", path, sizeof(path)) != 0 || !path[0])
     strcpy(path, ".");
   if (extract_string_field(args_json, "glob", glob, sizeof(glob)) != 0)
     glob[0] = '\0';
-  if (grep_walk(root_real, path, pattern, glob[0] ? glob : NULL, &left, 0, result) != 0) return -1;
+  /* 正则与上下文行可选；默认仍是字面量匹配，老调用方行为不变。 */
+  extract_bool_field_opt(args_json, "regex", &use_regex);
+  if (extract_int_field_opt(args_json, "context", &ctx) != 0) ctx = 0;
+  if (ctx < 0) ctx = 0;
+  if (ctx > 5) ctx = 5;
+  opt.text = pattern;
+  opt.context = (int)ctx;
+  if (use_regex) {
+    int rc = regcomp(&opt.re, pattern, REG_EXTENDED | REG_NOSUB);
+    if (rc != 0) {
+      char msg[256];
+      char out[384];
+      regerror(rc, &opt.re, msg, sizeof(msg));
+      snprintf(out, sizeof(out), "ERROR: bad regex: %s", msg);
+      return neo_buf_append(result, out, 0);
+    }
+    opt.use_regex = 1;
+  }
+  if (grep_walk(root_real, path, &opt, glob[0] ? glob : NULL, &left, 0, result) != 0) {
+    if (opt.use_regex) regfree(&opt.re);
+    return -1;
+  }
+  if (opt.use_regex) regfree(&opt.re);
   if (result->len == 0) return neo_buf_append(result, "(no matches)\n", 0);
   return 0;
 }
@@ -661,8 +876,16 @@ static int tool_run_command(const agent_config_t *conf, const char *root_real, c
 
 static int tool_read_file(const agent_config_t *conf, const char *root_real, const char *args_json, NeoBuf *result) {
   char rel[PATH_MAX];
+  long offset = 0;
+  long limit = 0;
   if (extract_string_field(args_json, "path", rel, sizeof(rel)) != 0)
     return neo_buf_append(result, "ERROR: missing path", 0);
+  if (extract_int_field_opt(args_json, "offset", &offset) != 0)
+    return neo_buf_append(result, "ERROR: offset must be an integer", 0);
+  if (extract_int_field_opt(args_json, "limit", &limit) != 0)
+    return neo_buf_append(result, "ERROR: limit must be an integer", 0);
+  if (offset < 0) offset = 0;
+  if (limit < 0) limit = 0;
   char full[PATH_MAX];
   if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0)
     return neo_buf_append(result, "ERROR: path not allowed", 0);
@@ -676,9 +899,60 @@ static int tool_read_file(const agent_config_t *conf, const char *root_real, con
   long sz = ftell(f);
   fseek(f, 0, SEEK_SET);
   int cap = conf->tools.max_read_bytes > 0 ? conf->tools.max_read_bytes : 262144;
-  if (sz > cap) {
+
+  /* 按行取一段：大文件不必整读，也不必卸到 offload 再回头找。 */
+  if (offset > 0 || limit > 0) {
+    char line[4096];
+    long lineno = 0;
+    long emitted = 0;
+    long stop = limit > 0 ? offset + limit : -1;
+    long total_lines = 0;
+    int overflow = 0;
+    while (fgets(line, (int)sizeof(line), f)) {
+      size_t ln = strlen(line);
+      total_lines++;
+      if (ln + 1 == sizeof(line) && line[ln - 1] != '\n') overflow = 1;
+      if (lineno < offset) {
+        lineno++;
+        continue;
+      }
+      if (stop > 0 && lineno >= stop) {
+        lineno++;
+        continue;
+      }
+      if ((int)result->len + (int)ln > cap) {
+        neo_buf_append(result,
+                       "\n...[stderr: 已到 max_read_bytes 上限；用 offset 从下一行继续]\n", 0);
+        break;
+      }
+      if (neo_buf_append(result, line, ln) != 0) {
+        fclose(f);
+        return -1;
+      }
+      emitted++;
+      lineno++;
+    }
     fclose(f);
-    return neo_buf_append(result, "ERROR: file too large", 0);
+    if (emitted == 0) {
+      char note[160];
+      snprintf(note, sizeof(note),
+               "ERROR: offset %ld 超出范围（文件共 %ld 行）。不传 offset 可整读。", offset,
+               total_lines);
+      return neo_buf_append(result, note, 0);
+    }
+    if (overflow) neo_buf_append(result, "\n...[stderr: 有超过 4096 字节的行被截断]\n", 0);
+    return 0;
+  }
+
+  if (sz > cap) {
+    char note[200];
+    fclose(f);
+    /* 大文件不要只说「太大」：给出总行数与分段读法，模型才有下一步。 */
+    snprintf(note, sizeof(note),
+             "ERROR: file too large (%ld bytes > %d). 改用 read_file 带 offset/limit 分段读，"
+             "例如 {\"path\":\"%s\",\"offset\":0,\"limit\":200}。",
+             sz, cap, rel);
+    return neo_buf_append(result, note, 0);
   }
   char *buf = malloc((size_t)sz + 1);
   if (!buf) {
@@ -967,11 +1241,21 @@ static int tool_edit_file(const agent_config_t *conf, const char *root_real, con
   long sz;
   int replace_all = 0;
   int hits = 0;
+  long start_line = 0, end_line = 0;
+  int has_range = 0;
   FILE *f;
   const char *p;
   size_t old_len, new_len, max_bytes;
   if (extract_string_field(args_json, "path", rel, sizeof(rel)) != 0)
     return neo_buf_append(result, "ERROR: missing path", 0);
+  /* 按行号替换：模型改长文件时逐字匹配经常对不上，行号是更稳的锚点。 */
+  has_range = extract_int_field_opt(args_json, "start_line", &start_line) == 0 && start_line > 0;
+  if (has_range) {
+    /* end_line 缺省时按单行替换处理，避免出现 "0 < start_line" 这种无意义的报错。 */
+    if (extract_int_field_opt(args_json, "end_line", &end_line) != 0 || end_line <= 0)
+      end_line = start_line;
+    if (end_line < start_line) end_line = start_line;
+  }
   old_s = malloc(256 * 1024);
   new_s = malloc(256 * 1024);
   if (!old_s || !new_s) {
@@ -979,17 +1263,26 @@ static int tool_edit_file(const agent_config_t *conf, const char *root_real, con
     free(new_s);
     return neo_buf_append(result, "ERROR: oom", 0);
   }
-  if (extract_string_field(args_json, "old_string", old_s, 256 * 1024) != 0 || !old_s[0]) {
-    free(old_s);
-    free(new_s);
-    return neo_buf_append(result, "ERROR: missing old_string", 0);
+  if (!has_range) {
+    if (extract_string_field(args_json, "old_string", old_s, 256 * 1024) != 0 || !old_s[0]) {
+      free(old_s);
+      free(new_s);
+      return neo_buf_append(result,
+                            "ERROR: provide old_string (exact text) or start_line/end_line", 0);
+    }
+    if (extract_string_field(args_json, "new_string", new_s, 256 * 1024) != 0) {
+      free(old_s);
+      free(new_s);
+      return neo_buf_append(result, "ERROR: missing new_string", 0);
+    }
+    extract_bool_field_opt(args_json, "replace_all", &replace_all);
+  } else {
+    if (extract_string_field(args_json, "content", new_s, 256 * 1024) != 0) {
+      free(old_s);
+      free(new_s);
+      return neo_buf_append(result, "ERROR: missing content (replacement lines)", 0);
+    }
   }
-  if (extract_string_field(args_json, "new_string", new_s, 256 * 1024) != 0) {
-    free(old_s);
-    free(new_s);
-    return neo_buf_append(result, "ERROR: missing new_string", 0);
-  }
-  extract_bool_field_opt(args_json, "replace_all", &replace_all);
   if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
     free(old_s);
     free(new_s);
@@ -1026,13 +1319,130 @@ static int tool_edit_file(const agent_config_t *conf, const char *root_real, con
   }
   fclose(f);
   body[sz] = '\0';
-  old_len = strlen(old_s);
-  for (p = body; (p = strstr(p, old_s)) != NULL; p += old_len) hits++;
-  if (hits == 0) {
+
+  if (has_range) {
+    /* 行号替换：把 [start_line, end_line] 换成 content（空串 = 删除这些行）。
+     * 行号 1 起算，与 read_file 的 offset 配合：读到的行号就是能改的行号。 */
+    char *outb;
+    size_t out_len = 0;
+    size_t need;
+    long ln = 1;
+    int replaced = 0;
+    const char *cur = body;
+    size_t nlen = strlen(new_s);
+    need = (size_t)sz + nlen + 2;
+    outb = malloc(need);
+    if (!outb) {
+      free(body);
+      free(old_s);
+      free(new_s);
+      return neo_buf_append(result, "ERROR: oom", 0);
+    }
+    while (*cur) {
+      const char *line_end = strchr(cur, '\n');
+      size_t line_len = line_end ? (size_t)(line_end - cur) + 1 : strlen(cur);
+      if (ln < start_line) {
+        memcpy(outb + out_len, cur, line_len);
+        out_len += line_len;
+      } else if (ln == start_line) {
+        memcpy(outb + out_len, new_s, nlen);
+        out_len += nlen;
+        replaced = 1;
+        /* 替换内容不以换行结尾、而后面还有原始行时补一个换行，避免粘行。 */
+        {
+          const char *after = cur;
+          long scan = ln;
+          while (after && *after && scan < end_line) {
+            const char *e2 = strchr(after, '\n');
+            after = e2 ? e2 + 1 : NULL;
+            scan++;
+          }
+          if (after && *after && nlen > 0 && new_s[nlen - 1] != '\n') outb[out_len++] = '\n';
+        }
+      } else if (ln > end_line) {
+        memcpy(outb + out_len, cur, line_len);
+        out_len += line_len;
+      }
+      if (!line_end) break;
+      cur = line_end + 1;
+      ln++;
+    }
+    if (!replaced) {
+      free(outb);
+      free(body);
+      free(old_s);
+      free(new_s);
+      return neo_buf_append(result, "ERROR: start_line 超出文件行数", 0);
+    }
+    outb[out_len] = '\0';
+    f = fopen(full, "wb");
+    if (!f || fwrite(outb, 1, out_len, f) != out_len) {
+      if (f) fclose(f);
+      free(outb);
+      free(body);
+      free(old_s);
+      free(new_s);
+      return neo_buf_append(result, "ERROR: write failed", 0);
+    }
+    fclose(f);
+    free(outb);
     free(body);
     free(old_s);
     free(new_s);
-    return neo_buf_append(result, "ERROR: old_string not found", 0);
+    {
+      char msg[96];
+      snprintf(msg, sizeof(msg), "ok replaced lines %ld-%ld", start_line, end_line);
+      return neo_buf_append(result, msg, 0);
+    }
+  }
+
+  old_len = strlen(old_s);
+  for (p = body; (p = strstr(p, old_s)) != NULL; p += old_len) hits++;
+  if (hits == 0) {
+    /* 找不到时给出最近似位置，让模型一步自纠，而不是盲改参数重试。 */
+    char hint[256];
+    hint[0] = '\0';
+    {
+      char first[128];
+      size_t fi = 0;
+      long lineno = 1;
+      const char *q = body;
+      const char *probe = old_s;
+      /* 取 old_string 第一个非空行作为探针（不动 old_s，后面还要 free）。 */
+      while (*probe == ' ' || *probe == '\t' || *probe == '\n' || *probe == '\r') probe++;
+      while (probe[fi] && probe[fi] != '\n' && probe[fi] != '\r' && fi + 1 < sizeof(first)) {
+        first[fi] = probe[fi];
+        fi++;
+      }
+      first[fi] = '\0';
+      while (fi > 0 && (first[fi - 1] == ' ' || first[fi - 1] == '\t')) fi--;
+      first[fi] = '\0';
+      if (first[0]) {
+        while (q && *q) {
+          const char *e = strchr(q, '\n');
+          size_t len = e ? (size_t)(e - q) : strlen(q);
+          char linebuf[256];
+          size_t cpy = len < sizeof(linebuf) - 1 ? len : sizeof(linebuf) - 1;
+          memcpy(linebuf, q, cpy);
+          linebuf[cpy] = '\0';
+          if (strstr(linebuf, first)) {
+            snprintf(hint, sizeof(hint),
+                     "ERROR: old_string not found; line %ld looks similar: %.120s", lineno,
+                     linebuf);
+            break;
+          }
+          q = e ? e + 1 : NULL;
+          lineno++;
+        }
+      }
+    }
+    free(body);
+    free(old_s);
+    free(new_s);
+    return neo_buf_append(result, hint[0] ? hint
+                                          : "ERROR: old_string not found; use grep to locate the "
+                                            "exact text or edit_file with start_line/end_line",
+                          0);
   }
   if (hits > 1 && !replace_all) {
     free(body);
@@ -1088,6 +1498,405 @@ static int tool_edit_file(const agent_config_t *conf, const char *root_real, con
     snprintf(msg, sizeof(msg), "ok replacements=%d", replace_all ? hits : 1);
     return neo_buf_append(result, msg, 0);
   }
+}
+
+#if defined(__APPLE__) || defined(__linux__)
+/* ---- apply_patch：一次改多个文件，全部成功才落盘 ---- */
+
+/* 读整个文件到堆；不存在或过大返回 -1。*/
+static int patch_read_all(const char *full, long max_bytes, char **out) {
+  FILE *f = fopen(full, "rb");
+  long sz;
+  char *buf;
+  *out = NULL;
+  if (!f) return -1;
+  if (fseek(f, 0, SEEK_END) != 0) {
+    fclose(f);
+    return -1;
+  }
+  sz = ftell(f);
+  if (sz < 0 || sz > max_bytes) {
+    fclose(f);
+    return -1;
+  }
+  rewind(f);
+  buf = malloc((size_t)sz + 1);
+  if (!buf) {
+    fclose(f);
+    return -1;
+  }
+  if (sz > 0 && fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+    fclose(f);
+    free(buf);
+    return -1;
+  }
+  fclose(f);
+  buf[sz] = '\0';
+  *out = buf;
+  return 0;
+}
+
+/* 在内存里按字面量替换；hits 返回命中数。成功返回 0 并替换 *body。*/
+static int patch_replace_text(char **body, const char *old_s, const char *new_s, int replace_all,
+                              int *nrep_out) {
+  char *cur = *body;
+  size_t old_len = strlen(old_s), new_len = strlen(new_s);
+  int hits = 0;
+  const char *p;
+  char *outb;
+  size_t out_len = 0;
+  int left;
+  if (old_len == 0) return -1;
+  for (p = cur; (p = strstr(p, old_s)) != NULL; p += old_len) hits++;
+  if (hits == 0) return -1;
+  if (hits > 1 && !replace_all) return -2;
+  outb = malloc(strlen(cur) + (size_t)(replace_all ? hits : 1) * (new_len + 1) + 1);
+  if (!outb) return -1;
+  left = replace_all ? hits : 1;
+  p = cur;
+  while (left > 0) {
+    char *hit = strstr(p, old_s);
+    size_t head;
+    if (!hit) break;
+    head = (size_t)(hit - p);
+    memcpy(outb + out_len, p, head);
+    out_len += head;
+    memcpy(outb + out_len, new_s, new_len);
+    out_len += new_len;
+    p = hit + old_len;
+    left--;
+    if (!replace_all) break;
+  }
+  memcpy(outb + out_len, p, strlen(p) + 1);
+  out_len += strlen(p);
+  outb[out_len] = '\0';
+  free(cur);
+  *body = outb;
+  if (nrep_out) *nrep_out = replace_all ? hits : 1;
+  return 0;
+}
+
+/* 在内存里按行号替换 [start_line, end_line] 为 content（可空串=删行）。*/
+static int patch_replace_lines(char **body, long start_line, long end_line, const char *content) {
+  char *cur = *body;
+  char *outb;
+  size_t out_len = 0, nlen = strlen(content);
+  size_t need = strlen(cur) + nlen + 2;
+  long ln = 1;
+  int replaced = 0;
+  const char *p = cur;
+  outb = malloc(need);
+  if (!outb) return -1;
+  while (*p) {
+    const char *line_end = strchr(p, '\n');
+    size_t line_len = line_end ? (size_t)(line_end - p) + 1 : strlen(p);
+    if (ln < start_line) {
+      memcpy(outb + out_len, p, line_len);
+      out_len += line_len;
+    } else if (ln == start_line) {
+      memcpy(outb + out_len, content, nlen);
+      out_len += nlen;
+      replaced = 1;
+      /* 替换文本无结尾换行、后面还有原行时补一个，避免粘行。 */
+      {
+        const char *after = p;
+        long scan = ln;
+        while (after && *after && scan < end_line) {
+          const char *e2 = strchr(after, '\n');
+          after = e2 ? e2 + 1 : NULL;
+          scan++;
+        }
+        if (after && *after && nlen > 0 && content[nlen - 1] != '\n') outb[out_len++] = '\n';
+      }
+    } else if (ln > end_line) {
+      memcpy(outb + out_len, p, line_len);
+      out_len += line_len;
+    }
+    if (!line_end) break;
+    p = line_end + 1;
+    ln++;
+  }
+  if (!replaced) {
+    free(outb);
+    return -2;
+  }
+  outb[out_len] = '\0';
+  free(cur);
+  *body = outb;
+  return 0;
+}
+#endif
+
+static int tool_apply_patch(const agent_config_t *conf, const char *root_real, const char *args_json,
+                            NeoBuf *result) {
+#if !defined(__APPLE__) && !defined(__linux__)
+  (void)conf;
+  (void)root_real;
+  (void)args_json;
+  (void)result;
+  return neo_buf_append(result, "ERROR: apply_patch unsupported on this platform", 0);
+#else
+  /* 两个阶段：先在内存里把每个文件的编辑全部算完（任何一个失败就整体放弃），
+   * 再统一落盘。这样多文件改动不会出现「改了一半」的中间状态。 */
+  yyjson_doc *doc;
+  yyjson_val *root, *edits;
+  size_t n, i;
+  long max_bytes = conf && conf->tools.max_read_bytes > 0 ? conf->tools.max_read_bytes : 262144;
+  typedef struct {
+    char rel[PATH_MAX];
+    char full[PATH_MAX];
+    char *body;
+    char *orig; /* 原始内容，rename 失败时用于回滚 */
+    int renamed;
+  } pend_t;
+  pend_t *pend = NULL;
+  int pend_n = 0, pend_cap = 0;
+  char **old_s = NULL;
+  char **new_s = NULL;
+  char msg[512];
+  int rc = 0;
+
+  doc = yyjson_read(args_json ? args_json : "{}", strlen(args_json ? args_json : "{}"), 0);
+  if (!doc) return neo_buf_append(result, "ERROR: bad args JSON", 0);
+  root = yyjson_doc_get_root(doc);
+  edits = yyjson_is_obj(root) ? yyjson_obj_get(root, "edits") : NULL;
+  if (!yyjson_is_arr(edits) || yyjson_arr_size(edits) == 0) {
+    yyjson_doc_free(doc);
+    return neo_buf_append(result, "ERROR: edits must be a non-empty array", 0);
+  }
+  n = yyjson_arr_size(edits);
+  if (n > 32) {
+    yyjson_doc_free(doc);
+    return neo_buf_append(result, "ERROR: too many edits (max 32)", 0);
+  }
+  old_s = calloc(1, sizeof(char *));
+  new_s = calloc(1, sizeof(char *));
+  if (!old_s || !new_s) {
+    free(old_s);
+    free(new_s);
+    yyjson_doc_free(doc);
+    return neo_buf_append(result, "ERROR: oom", 0);
+  }
+  *old_s = malloc(256 * 1024);
+  *new_s = malloc(256 * 1024);
+  if (!*old_s || !*new_s) {
+    free(*old_s);
+    free(*new_s);
+    free(old_s);
+    free(new_s);
+    yyjson_doc_free(doc);
+    return neo_buf_append(result, "ERROR: oom", 0);
+  }
+
+  for (i = 0; i < n; i++) {
+    yyjson_val *el = yyjson_arr_get(edits, i);
+    char *eljson = NULL;
+    const char *rel;
+    char full[PATH_MAX];
+    long start_line = 0, end_line = 0;
+    int replace_all = 0;
+    int use_range;
+    int idx = -1, k;
+    pend_t *target = NULL;
+
+    if (!yyjson_is_obj(el)) {
+      snprintf(msg, sizeof(msg), "ERROR: edits[%zu] must be an object", i);
+      rc = neo_buf_append(result, msg, 0);
+      goto done;
+    }
+    eljson = yyjson_val_write(el, 0, NULL);
+    if (!eljson) {
+      snprintf(msg, sizeof(msg), "ERROR: edits[%zu] could not be serialized", i);
+      rc = neo_buf_append(result, msg, 0);
+      goto done;
+    }
+    {
+      static char relbuf[PATH_MAX];
+      if (extract_string_field(eljson, "path", relbuf, sizeof(relbuf)) != 0 || !relbuf[0]) {
+        snprintf(msg, sizeof(msg), "ERROR: edits[%zu] missing path", i);
+        free(eljson);
+        rc = neo_buf_append(result, msg, 0);
+        goto done;
+      }
+      rel = relbuf;
+      if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
+        snprintf(msg, sizeof(msg), "ERROR: edits[%zu] path not allowed: %s", i, rel);
+        free(eljson);
+        rc = neo_buf_append(result, msg, 0);
+        goto done;
+      }
+      /* 同一文件的多条编辑按顺序叠加到同一个缓冲上。 */
+      for (k = 0; k < pend_n; k++) {
+        if (strcmp(pend[k].full, full) == 0) {
+          idx = k;
+          break;
+        }
+      }
+      if (idx >= 0) {
+        target = &pend[idx];
+      } else {
+        char *body = NULL;
+        if (pend_n == pend_cap) {
+          int nc = pend_cap ? pend_cap * 2 : 8;
+          pend_t *np = realloc(pend, (size_t)nc * sizeof(pend_t));
+          if (!np) {
+            free(eljson);
+            rc = neo_buf_append(result, "ERROR: oom", 0);
+            goto done;
+          }
+          pend = np;
+          pend_cap = nc;
+        }
+        if (patch_read_all(full, max_bytes, &body) != 0) {
+          snprintf(msg, sizeof(msg), "ERROR: edits[%zu] cannot read %s", i, rel);
+          free(eljson);
+          rc = neo_buf_append(result, msg, 0);
+          goto done;
+        }
+        target = &pend[pend_n];
+        snprintf(target->rel, sizeof(target->rel), "%s", rel);
+        snprintf(target->full, sizeof(target->full), "%s", full);
+        target->body = body;
+        /* 备份原内容：rename 阶段一旦失败，用它把已改的文件还原。 */
+        target->orig = strdup(body);
+        target->renamed = 0;
+        pend_n++;
+      }
+      use_range = extract_int_field_opt(eljson, "start_line", &start_line) == 0 && start_line > 0;
+      if (use_range) {
+        /* end_line 缺省或越前时按单行处理，与 edit_file 一致。 */
+        if (extract_int_field_opt(eljson, "end_line", &end_line) != 0 || end_line < start_line)
+          end_line = start_line;
+        if (extract_string_field(eljson, "content", *new_s, 256 * 1024) != 0) {
+          snprintf(msg, sizeof(msg), "ERROR: edits[%zu] missing content", i);
+          free(eljson);
+          rc = neo_buf_append(result, msg, 0);
+          goto done;
+        }
+        if (patch_replace_lines(&target->body, start_line, end_line, *new_s) != 0) {
+          snprintf(msg, sizeof(msg), "ERROR: edits[%zu] line range %ld-%ld not applicable to %s", i,
+                   start_line, end_line, rel);
+          free(eljson);
+          rc = neo_buf_append(result, msg, 0);
+          goto done;
+        }
+      } else {
+        int applied;
+        if (extract_string_field(eljson, "old_string", *old_s, 256 * 1024) != 0 || !(*old_s)[0]) {
+          snprintf(msg, sizeof(msg),
+                   "ERROR: edits[%zu] needs old_string/new_string or start_line/end_line", i);
+          free(eljson);
+          rc = neo_buf_append(result, msg, 0);
+          goto done;
+        }
+        if (extract_string_field(eljson, "new_string", *new_s, 256 * 1024) != 0) {
+          snprintf(msg, sizeof(msg), "ERROR: edits[%zu] missing new_string", i);
+          free(eljson);
+          rc = neo_buf_append(result, msg, 0);
+          goto done;
+        }
+        extract_bool_field_opt(eljson, "replace_all", &replace_all);
+        applied = patch_replace_text(&target->body, *old_s, *new_s, replace_all, NULL);
+        if (applied != 0) {
+          snprintf(msg, sizeof(msg),
+                   "ERROR: edits[%zu] old_string %s in %s",
+                   i, applied == -2 ? "not unique" : "not found", rel);
+          free(eljson);
+          rc = neo_buf_append(result, msg, 0);
+          goto done;
+        }
+      }
+    }
+    free(eljson);
+  }
+
+  /* 第二阶段：先把所有临时文件写好，再统一 rename。
+   * 任何一个 rename 失败，就用 orig 把已经替换掉的文件还原 ——
+   * 这样「要么全改、要么不改」在落盘阶段也成立，不会留下半截文件。 */
+  {
+    int k;
+    int ok = 1;
+    for (k = 0; k < pend_n && ok; k++) {
+      char tmp[PATH_MAX];
+      FILE *f;
+      size_t len = strlen(pend[k].body);
+      if (snprintf(tmp, sizeof(tmp), "%s.neotmp", pend[k].full) >= (int)sizeof(tmp)) {
+        snprintf(msg, sizeof(msg), "ERROR: path too long for temp file: %s", pend[k].rel);
+        rc = neo_buf_append(result, msg, 0);
+        ok = 0;
+        break;
+      }
+      f = fopen(tmp, "wb");
+      if (!f || fwrite(pend[k].body, 1, len, f) != len) {
+        if (f) fclose(f);
+        unlink(tmp);
+        snprintf(msg, sizeof(msg), "ERROR: cannot stage %s", pend[k].rel);
+        rc = neo_buf_append(result, msg, 0);
+        ok = 0;
+        break;
+      }
+      fclose(f);
+    }
+    if (ok) {
+      /* 临时文件全部就绪；开始替换。失败则回滚已替换的部分。 */
+      for (k = 0; k < pend_n; k++) {
+        char tmp[PATH_MAX];
+        snprintf(tmp, sizeof(tmp), "%s.neotmp", pend[k].full);
+        if (rename(tmp, pend[k].full) != 0) {
+          int j;
+          snprintf(msg, sizeof(msg),
+                   "ERROR: cannot replace %s; rolled back %d file(s)", pend[k].rel, k);
+          rc = neo_buf_append(result, msg, 0);
+          /* 回滚：把已经替换的文件恢复成 orig。 */
+          for (j = 0; j < k; j++) {
+            char roll[PATH_MAX];
+            FILE *rf;
+            size_t olen = pend[j].orig ? strlen(pend[j].orig) : 0;
+            snprintf(roll, sizeof(roll), "%s.neotmp", pend[j].full);
+            rf = fopen(roll, "wb");
+            if (rf) {
+              if (olen) fwrite(pend[j].orig ? pend[j].orig : "", 1, olen, rf);
+              fclose(rf);
+              rename(roll, pend[j].full);
+            }
+          }
+          /* 清掉尚未 rename 的临时文件。 */
+          for (j = k; j < pend_n && j >= 0; j++) {
+            char rest[PATH_MAX];
+            snprintf(rest, sizeof(rest), "%s.neotmp", pend[j].full);
+            unlink(rest);
+          }
+          ok = 0;
+          break;
+        }
+      }
+    }
+    if (ok) {
+      snprintf(msg, sizeof(msg), "ok files=%d edits=%zu", pend_n, n);
+      rc = neo_buf_append(result, msg, 0);
+    }
+  }
+
+done:
+  if (pend) {
+    int k;
+    for (k = 0; k < pend_n; k++) {
+      free(pend[k].body);
+      free(pend[k].orig);
+    }
+    free(pend);
+  }
+  if (old_s) {
+    free(*old_s);
+    free(old_s);
+  }
+  if (new_s) {
+    free(*new_s);
+    free(new_s);
+  }
+  yyjson_doc_free(doc);
+  return rc;
+#endif
 }
 
 /* * 不跨目录，** 跨目录。pattern 不含 / 时只比文件名。 */
@@ -1181,6 +1990,178 @@ static int tool_glob(const agent_config_t *conf, const char *root_real, const ch
   if (glob_walk(root_real, path, pattern, match_base, 0, cap, &n, result) != 0)
     return -1;
   if (n == 0) return neo_buf_append(result, "", 0);
+  return 0;
+#endif
+}
+
+/* ---- outline：源码结构概览（函数/结构/类/定义行 + 行号），省去逐文件通读 ---- */
+
+static int outline_trim_dup(const char *s, size_t n, char *out, size_t cap) {
+  size_t a = 0;
+  while (a < n && (s[a] == ' ' || s[a] == '\t')) a++;
+  while (n > a && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ' || s[n - 1] == '\t')) n--;
+  if (n - a >= cap) n = a + cap - 1;
+  memcpy(out, s + a, n - a);
+  out[n - a] = '\0';
+  return (int)(n - a);
+}
+
+/* 启发式：这一行看起来是不是一个顶层定义（函数/结构/类/宏）。
+ * 宁可多报也不漏报 —— 模型拿行号再 grep/read 精确确认。 */
+static int outline_is_def(const char *line) {
+  size_t i = 0;
+  int has_open_paren = 0, ends_open_brace = 0;
+  size_t len;
+  while (line[i] == ' ' || line[i] == '\t') i++;
+  if (line[i] == '\0' || line[i] == '\n') return 0;
+  /* 跳过注释与预处理，但保留 #define 的宏名。 */
+  if (line[i] == '/' && (line[i + 1] == '/' || line[i + 1] == '*')) return 0;
+  if (line[i] == '*') return 0;
+  if (line[i] == '#') {
+    if (strncmp(line + i, "#define ", 8) == 0) {
+      const char *p = line + i + 8;
+      while (*p == ' ' || *p == '\t') p++;
+      /* 只报"有意义"的宏：名字长度 ≥ 4，避免大量 #define X 噪声。 */
+      {
+        size_t k = 0;
+        while (p[k] && p[k] != ' ' && p[k] != '\t' && p[k] != '(' && p[k] != '\n') k++;
+        return k >= 4;
+      }
+    }
+    return 0;
+  }
+  len = strlen(line);
+  while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) len--;
+  if (len > 0 && line[len - 1] == '{') ends_open_brace = 1;
+  /* 行内第一个 '(' 在行尾前出现，且该行不在字符串/宏里：函数定义或声明。 */
+  for (const char *p = line + i; *p && *p != ';' && *p != '{'; p++) {
+    if (*p == '(') {
+      has_open_paren = 1;
+      break;
+    }
+  }
+  /* C 风格函数定义：`type name(args) {` 或声明行（以 ; 结尾），只认 { 结尾的定义。 */
+  if (has_open_paren && ends_open_brace) {
+    /* 排除调用点：定义通常无缩进（顶层），这里已允许缩进，但要求左侧有类型词。 */
+    if (strstr(line, "if (") == NULL && strstr(line, "for (") == NULL &&
+        strstr(line, "while (") == NULL && strstr(line, "switch (") == NULL)
+      return 1;
+  }
+  /* typedef / struct / enum / union / class / interface 等类型定义。 */
+  if (strncmp(line + i, "typedef ", 8) == 0) return 1;
+  if (strncmp(line + i, "struct ", 7) == 0 || strncmp(line + i, "enum ", 5) == 0 ||
+      strncmp(line + i, "union ", 6) == 0) {
+    return ends_open_brace || strchr(line, ';') != NULL;
+  }
+  /* 多语言关键字（轻量覆盖，不做语法分析）。 */
+  {
+    const char *p = line + i;
+    static const char *kw[] = {"function ", "async function ", "class ", "export function ",
+                               "def ",      "async def ",      "func ",  "fn ",
+                               "pub fn ",   "public class ",   "interface ", "module ",
+                               NULL};
+    for (int k = 0; kw[k]; k++) {
+      if (strncmp(p, kw[k], strlen(kw[k])) == 0) {
+        /* function 关键字后面要有 '('；class/def 后面要有名字。 */
+        if (strstr(kw[k], "function") || strstr(kw[k], "def") || strstr(kw[k], "func"))
+          return strchr(p, '(') != NULL;
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+#if defined(__APPLE__) || defined(__linux__)
+static int outline_file(const char *full, const char *rel_display, int *left, NeoBuf *result) {
+  FILE *f;
+  char line[1024];
+  int lineno = 0;
+  if (*left <= 0) return 0;
+  f = fopen(full, "rb");
+  if (!f) return 0;
+  while (*left > 0 && fgets(line, sizeof(line), f)) {
+    char trimmed[512];
+    lineno++;
+    if (!outline_is_def(line)) continue;
+    outline_trim_dup(line, strlen(line), trimmed, sizeof(trimmed));
+    {
+      char hdr[PATH_MAX + 32];
+      size_t tlen = strlen(trimmed);
+      if (tlen > 160) {
+        trimmed[160] = '\0';
+        tlen = 160;
+      }
+      snprintf(hdr, sizeof(hdr), "%s:%d: %s", rel_display, lineno, trimmed);
+      if (neo_buf_append(result, hdr, 0) != 0 || neo_buf_append(result, "\n", 1) != 0) {
+        fclose(f);
+        return -1;
+      }
+      (*left)--;
+    }
+  }
+  fclose(f);
+  return 0;
+}
+
+static int outline_walk(const char *root_real, const char *rel, const char *glob, int *left,
+                        int depth, NeoBuf *result) {
+  char full[PATH_MAX];
+  DIR *d;
+  struct dirent *e;
+  struct stat st;
+  if (*left <= 0 || depth > 8) return 0;
+  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) return 0;
+  if (stat(full, &st) != 0) return 0;
+  if (S_ISREG(st.st_mode)) {
+    const char *base = strrchr(rel, '/');
+    base = base ? base + 1 : rel;
+    if (glob && !grep_name_ok(base, glob)) return 0;
+    return outline_file(full, rel, left, result);
+  }
+  if (!S_ISDIR(st.st_mode)) return 0;
+  d = opendir(full);
+  if (!d) return 0;
+  while (*left > 0 && (e = readdir(d)) != NULL) {
+    char child_rel[PATH_MAX];
+    if (e->d_name[0] == '.') continue;
+    if (snprintf(child_rel, sizeof(child_rel), "%s/%s", strcmp(rel, ".") == 0 ? "." : rel,
+                 e->d_name) >= (int)sizeof(child_rel))
+      continue;
+    if (outline_walk(root_real, strncmp(child_rel, "./", 2) == 0 ? child_rel + 2 : child_rel, glob,
+                     left, depth + 1, result) != 0) {
+      closedir(d);
+      return -1;
+    }
+  }
+  closedir(d);
+  return 0;
+}
+#endif
+
+static int tool_outline(const agent_config_t *conf, const char *root_real, const char *args_json,
+                        NeoBuf *result) {
+#if !defined(__APPLE__) && !defined(__linux__)
+  (void)conf;
+  (void)root_real;
+  (void)args_json;
+  (void)result;
+  return neo_buf_append(result, "ERROR: outline unsupported on this platform", 0);
+#else
+  char path[PATH_MAX];
+  char glob[256];
+  long max_lines = 200;
+  int left;
+  (void)conf;
+  if (extract_string_field(args_json, "path", path, sizeof(path)) != 0 || !path[0])
+    snprintf(path, sizeof(path), ".");
+  if (extract_string_field(args_json, "glob", glob, sizeof(glob)) != 0) glob[0] = '\0';
+  if (extract_int_field_opt(args_json, "max", &max_lines) != 0 || max_lines <= 0) max_lines = 200;
+  if (max_lines > 500) max_lines = 500;
+  left = (int)max_lines;
+  if (outline_walk(root_real, path, glob[0] ? glob : NULL, &left, 0, result) != 0) return -1;
+  if (result->len == 0) return neo_buf_append(result, "(no definitions found)\n", 0);
+  if (left == 0) neo_buf_append(result, "…(truncated at max)\n", 0);
   return 0;
 #endif
 }
@@ -1391,10 +2372,12 @@ static int tool_stderr_color_ok(void) {
 static const char *tool_line_color(const char *name) {
   if (!tool_stderr_color_ok() || !name) return "";
   if (strcmp(name, "read_file") == 0 || strcmp(name, "list_dir") == 0 ||
-      strcmp(name, "grep") == 0 || strcmp(name, "glob") == 0 || strcmp(name, "stat") == 0)
+      strcmp(name, "grep") == 0 || strcmp(name, "glob") == 0 || strcmp(name, "stat") == 0 ||
+      strcmp(name, "outline") == 0)
     return "\033[34m";
   if (strcmp(name, "write_file") == 0 || strcmp(name, "append_file") == 0 ||
-      strcmp(name, "edit_file") == 0 || strcmp(name, "mkdir") == 0)
+      strcmp(name, "edit_file") == 0 || strcmp(name, "apply_patch") == 0 ||
+      strcmp(name, "mkdir") == 0)
     return "\033[33m";
   if (strcmp(name, "stock_brief") == 0 || strcmp(name, "weather_wttr") == 0 ||
       strcmp(name, "http_get") == 0)
@@ -1404,11 +2387,29 @@ static const char *tool_line_color(const char *name) {
   return "\033[32m";
 }
 
+/* apply_patch 的参数里有多个 path，只显示第一个会误导；
+ * 这里改报编辑条数，让终端一行就能看出规模。 */
+static void patch_brief(const char *args, char *out, size_t cap) {
+  int edits = 0;
+  const char *p = args;
+  if (!out || cap == 0) return;
+  out[0] = '\0';
+  if (!args) return;
+  while ((p = strstr(p, "\"path\"")) != NULL) {
+    edits++;
+    p += 6;
+  }
+  if (edits > 0) snprintf(out, cap, "edits=%d", edits);
+}
+
 static void tool_log_line(const char *name, const char *args) {
   char brief[160];
   char line[220];
   const char *color = tool_line_color(name);
-  tool_arg_brief(args, brief, sizeof(brief));
+  if (name && strcmp(name, "apply_patch") == 0)
+    patch_brief(args, brief, sizeof(brief));
+  else
+    tool_arg_brief(args, brief, sizeof(brief));
   snprintf(line, sizeof(line), "%s%s%s", name ? name : "?", brief[0] ? " " : "", brief);
   if (color[0])
     fprintf(stderr, "%sneo tool: %s\033[0m\033[2m%s%s\033[0m\n", color, name ? name : "?",
@@ -1438,8 +2439,12 @@ static int run_one_tool(const agent_config_t *conf, const char *root_real, NeoTo
     return tool_append_file(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "edit_file") == 0)
     return tool_edit_file(conf, root_real, tc->arguments, result);
+  if (strcmp(tc->name, "apply_patch") == 0)
+    return tool_apply_patch(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "glob") == 0)
     return tool_glob(conf, root_real, tc->arguments, result);
+  if (strcmp(tc->name, "outline") == 0)
+    return tool_outline(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "stat") == 0)
     return tool_stat_path(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "mkdir") == 0)
@@ -1546,11 +2551,13 @@ int neo_approve_denied(void) { return g_approve_denied; }
 static const char *tool_effect_label(const char *name) {
   if (!name) return "exec";
   if (strcmp(name, "read_file") == 0 || strcmp(name, "list_dir") == 0 ||
-      strcmp(name, "grep") == 0 || strcmp(name, "stat") == 0 || strcmp(name, "glob") == 0)
+      strcmp(name, "grep") == 0 || strcmp(name, "stat") == 0 || strcmp(name, "glob") == 0 ||
+      strcmp(name, "outline") == 0)
     return "read";
   if (strcmp(name, "write_file") == 0 || strcmp(name, "append_file") == 0 ||
       strcmp(name, "mkdir") == 0 || strcmp(name, "propose_capability") == 0 ||
-      strcmp(name, "memory_add") == 0 || strcmp(name, "edit_file") == 0)
+      strcmp(name, "memory_add") == 0 || strcmp(name, "edit_file") == 0 ||
+      strcmp(name, "apply_patch") == 0)
     return "write";
   if (strcmp(name, "http_get") == 0) return "network";
   return "exec";
@@ -1672,18 +2679,28 @@ static char *tensor_continue(const agent_config_t *conf, const char *tool, const
   return out;
 }
 
-/* 最终回复像是没答上来。现有工具「只返回一部分、判断不了所问」也算。 */
+/* 最终回复像是没答上来。
+ * 两级判定：强信号（明确做不到）随时触发；弱信号（"只返回""不支持"这类）
+ * 只在答复很短时才算——否则一段讲得头头是道的正确答案也会被误判，
+ * 白白多问一次模型，还会把好答案换掉。 */
 static int reply_unanswered(const char *s) {
-  static const char *marks[] = {
-      "没有这个能力", "没有能",     "无法完成", "做不到",     "无法回答", "不能回答",
-      "无法判断",     "无法提供",   "不能提供", "不支持",     "仅支持",   "只返回",
-      "只支持",       "只给当前",   "不含",     "没有预报",   "当前能力仅", "草案",
-      "尚未装载",     "未装载",     "需移入",   "未进入当前矩阵", "I can't", "I cannot",
-      "cannot answer", "only returns", "does not include", NULL};
+  static const char *strong[] = {"没有这个能力", "无法回答", "不能回答", "无法完成",
+                                 "做不到",       "未进入当前矩阵", "没有能查",
+                                 "I can't",      "I cannot",      "cannot answer", NULL};
+  static const char *weak[] = {"只返回",   "只给当前", "不支持", "仅支持", "不含",
+                               "没有预报", "草案",     "尚未装载", "未装载", "需移入",
+                               "只支持",   "当前能力仅", "only returns", "does not include", NULL};
+  size_t len;
   int i;
   if (!s || !s[0]) return 1;
-  for (i = 0; marks[i]; i++) {
-    if (strstr(s, marks[i])) return 1;
+  len = strlen(s);
+  for (i = 0; strong[i]; i++) {
+    if (strstr(s, strong[i])) return 1;
+  }
+  /* 一句像样的答复（带代码块或够长）不该被弱信号否决。 */
+  if (len >= 240 || strstr(s, "```")) return 0;
+  for (i = 0; weak[i]; i++) {
+    if (strstr(s, weak[i])) return 1;
   }
   return 0;
 }
@@ -1708,6 +2725,83 @@ static void remember_universal_output(const char *tout) {
   if (!*p || strncmp(p, "ERROR:", 6) == 0) return;
   free(g_universal_answer);
   g_universal_answer = strdup(p);
+}
+
+/* 拼 messages 前缀（system + 历史前缀 + 本轮用户话）。hist 由调用方追加后自行闭合。 */
+static int build_chat_prefix(NeoBuf *b, const agent_config_t *conf, const char *system_prompt,
+                             const llm_message_t *prefix_messages, int n_prefix,
+                             const char *user_message) {
+  int pi;
+  b->len = 0;
+  if (b->s) b->s[0] = '\0';
+  if (neo_buf_append(b, "{\"model\":\"", 0) != 0) return -1;
+  neo_json_escape(conf->model.name ? conf->model.name : "gpt", b);
+  if (neo_buf_append(b, "\",\"messages\":[{\"role\":\"system\",\"content\":\"", 0) != 0) return -1;
+  neo_json_escape(system_prompt, b);
+  if (neo_buf_append(b, "\"}", 0) != 0) return -1;
+  for (pi = 0; pi < n_prefix && prefix_messages && prefix_messages[pi].role &&
+              prefix_messages[pi].content;
+       pi++) {
+    const char *role = prefix_messages[pi].role;
+    if (strcmp(role, "assistant") != 0) role = "user";
+    if (neo_buf_append(b, ",{\"role\":\"", 0) != 0) return -1;
+    neo_buf_append(b, role, 0);
+    neo_buf_append(b, "\",\"content\":\"", 0);
+    neo_json_escape(prefix_messages[pi].content, b);
+    if (neo_buf_append(b, "\"}", 0) != 0) return -1;
+  }
+  if (neo_buf_append(b, ",{\"role\":\"user\",\"content\":\"", 0) != 0) return -1;
+  neo_json_escape(user_message, b);
+  return neo_buf_append(b, "\"}", 0);
+}
+
+/* 轮次用尽时的收口请求：不给 tools，逼模型用已经拿到的材料作答。
+ * 只取 content；成功且非空返回 0。 */
+static int final_answer_without_tools(const agent_config_t *conf, const char *system_prompt,
+                                      const llm_message_t *prefix_messages, int n_prefix,
+                                      const char *user_message, NeoBuf *hist,
+                                      llm_response_t *out_text, int round_limit) {
+  NeoBuf body = {0};
+  llm_response_t raw = {0};
+  char nbuf[32];
+  int rc = -1;
+  if (neo_buf_reserve(&body, NEO_BODY_INIT) != 0) return -1;
+  if (build_chat_prefix(&body, conf, system_prompt, prefix_messages, n_prefix, user_message) != 0)
+    goto done;
+  if (hist && hist->len > 0 && hist->s) neo_buf_append(&body, hist->s, hist->len);
+  {
+    char note[320];
+    snprintf(note, sizeof(note),
+             ",{\"role\":\"user\",\"content\":\"工具轮次（%d）已经用完，不能再调用任何工具。"
+             "请只用上面已经拿到的材料，直接回答用户最初的问题；"
+             "材料不足的部分就明说不确定，不要重复之前的失败说明。\"}]",
+             round_limit);
+    neo_buf_append(&body, note, 0);
+  }
+  neo_buf_append(&body, ",\"max_tokens\":", 0);
+  snprintf(nbuf, sizeof(nbuf), "%d", conf->model.max_tokens > 0 ? conf->model.max_tokens : 4096);
+  neo_buf_append(&body, nbuf, 0);
+  neo_buf_append(&body, ",\"temperature\":", 0);
+  snprintf(nbuf, sizeof(nbuf), "%.2f", conf->model.temperature);
+  neo_buf_append(&body, nbuf, 0);
+  neo_buf_append(&body, "}", 0);
+  if (llm_post_chat_completions_json(conf->model.base_url, conf->model.api_key, body.s, &raw) != 0)
+    goto done;
+  {
+    yyjson_doc *doc = yyjson_read(raw.data, raw.size, 0);
+    yyjson_val *msg = doc ? choice0_message(yyjson_doc_get_root(doc)) : NULL;
+    if (msg) {
+      llm_response_free(out_text);
+      out_text->data = NULL;
+      out_text->size = 0;
+      if (msg_content_to_llm(msg, out_text) == 0 && out_text->data && out_text->data[0]) rc = 0;
+    }
+    if (doc) yyjson_doc_free(doc);
+  }
+done:
+  llm_response_free(&raw);
+  neo_buf_free(&body);
+  return rc;
 }
 
 int agent_run_with_tools(
@@ -1769,7 +2863,7 @@ int agent_run_with_tools(
   neo_json_escape(user_message, &body);
   neo_buf_append(&body, "\"}", 0);
 
-  int maxr = conf->tools.max_rounds > 0 ? conf->tools.max_rounds : 16;
+  int maxr = conf->tools.max_rounds > 0 ? conf->tools.max_rounds : 1600;
   int round;
 
   for (round = 0; round < maxr; round++) {
@@ -1960,28 +3054,221 @@ int agent_run_with_tools(
     /* hist carries assistant+tool messages for next iteration */
   }
 
-  /* 轮次用尽但已经写成功过：活干完了，只是模型还在空转读材料。
-   * 这时报失败会把已经落盘的结果一起丢掉，是最差的体验；如实说「写完了但没做最终确认」。 */
-  if (neo_agent_tools_write_progress() > 0) {
-    static const char exhausted_msg[] =
-        "已按目标把文件写入工作区，但工具轮次在收尾前用完，没能做最后的确认说明。"
-        "请直接检查上面写入的文件内容。";
-    fprintf(stderr, "neo: tool max_rounds exceeded (writes=%d, keeping result)\n",
-            neo_agent_tools_write_progress());
+  /* 轮次用尽：不要再把整轮丢掉。先让模型用已拿到的材料无工具作答；
+   * 若连这一步也失败，才回落成一句如实说明。 */
+  {
+    int wrote = neo_agent_tools_write_progress();
+    fprintf(stderr, "neo: tool max_rounds (%d) reached (writes=%d), asking for a final answer\n", maxr,
+            wrote);
+    if (final_answer_without_tools(conf, system_prompt, prefix_messages, n_prefix, user_message, &hist,
+                                   out_text, maxr) == 0) {
+      neo_buf_free(&body);
+      neo_buf_free(&hist);
+      return 0;
+    }
     neo_buf_free(&body);
     neo_buf_free(&hist);
-    if (out_text->data) {
-      free(out_text->data);
-      out_text->data = NULL;
+    {
+      static const char wrote_msg[] =
+          "已按目标把文件写入工作区，但工具轮次在收尾前用完，没能做最后的确认说明。"
+          "请直接检查上面写入的文件内容。";
+      static const char read_msg[] =
+          "工具轮次已用完，没能在限定次数内得出结论。上面已列出查过的材料；"
+          "可以缩小范围再问一次，或提高 capability_matrix.max_rounds。";
+      const char *msg = wrote > 0 ? wrote_msg : read_msg;
+      if (out_text->data) free(out_text->data);
+      out_text->data = strdup(msg);
+      out_text->size = out_text->data ? strlen(out_text->data) : 0;
+      return out_text->data ? 0 : -1;
     }
-    out_text->data = strdup(exhausted_msg);
-    out_text->size = out_text->data ? strlen(out_text->data) : 0;
-    return out_text->data ? 0 : -1;
   }
-
-  fprintf(stderr, "neo: tool max_rounds exceeded\n");
-  neo_buf_free(&body);
-  neo_buf_free(&hist);
-  return -1;
 #endif
+}
+
+/*
+ * 万能兜底：模型写一段脚本 -> 落到 scripts/tools/ -> 当轮装进矩阵 -> 当轮跑出结果。
+ * 放在 agent_tools.c 而非 capability_dir.c，是为了让目录加载器不牵连 LLM / HTTP。
+ */
+/* 从模型回复里抽出第一个 JSON 对象。失败返回 NULL。 */
+static char *universal_json_slice(const char *s) {
+  const char *a;
+  const char *b;
+  size_t n;
+  char *o;
+  if (!s) return NULL;
+  a = strchr(s, '{');
+  b = strrchr(s, '}');
+  if (!a || !b || b <= a) return NULL;
+  n = (size_t)(b - a + 1);
+  o = malloc(n + 1);
+  if (!o) return NULL;
+  memcpy(o, a, n);
+  o[n] = '\0';
+  return o;
+}
+
+/* argv0 必须是 ./scripts/tools/<name>.py 或 .sh，且不含 ..。 */
+static int universal_script_rel(const char *name, const char *argv0, char *rel, size_t cap) {
+  const char *prefix = "./scripts/tools/";
+  size_t plen = strlen(prefix);
+  size_t nlen;
+  const char *base;
+  const char *dot;
+  if (!name || !argv0 || !rel) return -1;
+  nlen = strlen(name);
+  if (strncmp(argv0, prefix, plen) != 0 || strstr(argv0, "..")) return -1;
+  base = argv0 + plen;
+  if (strncmp(base, name, nlen) != 0) return -1;
+  dot = base + nlen;
+  if (strcmp(dot, ".py") != 0 && strcmp(dot, ".sh") != 0) return -1;
+  if (strlen(argv0) + 1 > cap) return -1;
+  memcpy(rel, argv0, strlen(argv0) + 1);
+  return 0;
+}
+
+/* 只在 scripts/tools/ 下新建脚本，不覆盖已有文件。 */
+static int universal_write_script(const char *rel, const char *script) {
+  char path[PATH_MAX];
+  FILE *f;
+  size_t n;
+  if (!rel || !script || !script[0] || strstr(rel, "..")) return -1;
+  if (strncmp(rel, "./scripts/tools/", 16) != 0) return -1;
+  n = strlen(script);
+  if (n < 16 || n > 20000 || memchr(script, 0, n)) return -1;
+  if (strncmp(script, "#!", 2) != 0) return -1;
+  snprintf(path, sizeof(path), "%s", rel[0] == '.' ? rel + 2 : rel);
+  if (access(path, F_OK) == 0) return 0;
+  f = fopen(path, "wx");
+  if (!f) return -1;
+  if (fwrite(script, 1, n, f) != n) {
+    fclose(f);
+    unlink(path);
+    return -1;
+  }
+  fputc('\n', f);
+  fclose(f);
+  chmod(path, 0755);
+  return 0;
+}
+
+int capability_dir_universal(const agent_config_t *conf, const char *args_json, char **out_text) {
+  yyjson_doc *doc;
+  yyjson_val *root, *v, *argv;
+  const char *question;
+  const char *script = NULL;
+  const char *argv0 = NULL;
+  char *spec = NULL;
+  char *proposed = NULL;
+  char *ran = NULL;
+  char rel[PATH_MAX];
+  char root_real[PATH_MAX];
+  char qargs[4096];
+  char *msg;
+  llm_response_t raw = {0};
+  size_t cap;
+  size_t ran_len = 0;
+  int rc;
+  int idx;
+
+  if (out_text) *out_text = NULL;
+  if (!conf || !out_text) return -1;
+  if (!conf->tools.universal) {
+    *out_text = strdup("ERROR: capability_matrix.universal is off");
+    return 0;
+  }
+  doc = yyjson_read(args_json ? args_json : "{}", strlen(args_json ? args_json : "{}"), 0);
+  root = doc ? yyjson_doc_get_root(doc) : NULL;
+  v = root ? yyjson_obj_get(root, "question") : NULL;
+  question = yyjson_is_str(v) ? yyjson_get_str(v) : NULL;
+  if (!question || !question[0]) {
+    if (doc) yyjson_doc_free(doc);
+    *out_text = strdup("ERROR: missing question");
+    return 0;
+  }
+  rc = llm_chat(conf->model.base_url, conf->model.name, conf->model.api_key,
+                conf->model.max_tokens > 0 ? conf->model.max_tokens : 4096, 0.2,
+                "Return one JSON object only, no markdown fence. "
+                "The user could not be answered by existing tools. "
+                "Create a small Python or shell program that answers THIS question by fetching live data "
+                "(python3 stdlib or /usr/bin/curl only). "
+                "Fields: name, description, when, when_not, argv, script. "
+                "argv must be exactly [\"./scripts/tools/<name>.py\"] or [\"./scripts/tools/<name>.sh\"]. "
+                "script starts with #!/usr/bin/env python3 or #!/bin/sh. "
+                "The program reads JSON from the environment variable NEO_TOOL_ARGS. "
+                "That JSON has a string field question, which is the user's original words. "
+                "Print only the answer on stdout. Do not say a capability is missing.",
+                question, &raw);
+  if (doc) yyjson_doc_free(doc);
+  doc = NULL;
+  if (rc != 0 || !raw.data) {
+    llm_response_free(&raw);
+    *out_text = strdup("ERROR: universal consult request failed");
+    return 0;
+  }
+  spec = universal_json_slice(raw.data);
+  llm_response_free(&raw);
+  if (!spec) {
+    *out_text = strdup("ERROR: model did not return a capability JSON");
+    return 0;
+  }
+  doc = yyjson_read(spec, strlen(spec), 0);
+  root = doc ? yyjson_doc_get_root(doc) : NULL;
+  v = root ? yyjson_obj_get(root, "script") : NULL;
+  if (yyjson_is_str(v)) script = yyjson_get_str(v);
+  argv = root ? yyjson_obj_get(root, "argv") : NULL;
+  if (yyjson_is_arr(argv) && yyjson_arr_size(argv) > 0 && yyjson_is_str(yyjson_arr_get(argv, 0)))
+    argv0 = yyjson_get_str(yyjson_arr_get(argv, 0));
+  v = root ? yyjson_obj_get(root, "name") : NULL;
+  if (script && argv0 && yyjson_is_str(v) &&
+      universal_script_rel(yyjson_get_str(v), argv0, rel, sizeof(rel)) == 0)
+    (void)universal_write_script(rel, script);
+  if (doc) yyjson_doc_free(doc);
+  if (capability_dir_propose(conf, spec, &proposed) != 0) {
+    free(proposed);
+    proposed = strdup("ERROR: propose failed");
+  }
+  doc = yyjson_read(spec, strlen(spec), 0);
+  root = doc ? yyjson_doc_get_root(doc) : NULL;
+  v = root ? yyjson_obj_get(root, "name") : NULL;
+  if (yyjson_is_str(v) && realpath(conf->tools.root && conf->tools.root[0] ? conf->tools.root : ".",
+                                   root_real)) {
+    idx = command_tool_find(conf, yyjson_get_str(v));
+    if (idx >= 0) {
+      snprintf(qargs, sizeof(qargs), "{\"question\":");
+      {
+        char *esc = NULL;
+        yyjson_mut_doc *md = yyjson_mut_doc_new(NULL);
+        yyjson_mut_val *ms = yyjson_mut_str(md, question);
+        esc = yyjson_mut_val_write(ms, 0, NULL);
+        yyjson_mut_doc_free(md);
+        if (esc && strlen(esc) + 20 < sizeof(qargs)) {
+          snprintf(qargs, sizeof(qargs), "{\"question\":%s}", esc);
+          free(esc);
+          if (command_tool_run(conf, root_real, &conf->tools.commands[idx], qargs, &ran, &ran_len, 30) !=
+              0) {
+            free(ran);
+            ran = strdup("ERROR: new capability failed");
+          }
+        } else {
+          free(esc);
+        }
+      }
+    }
+  }
+  if (doc) yyjson_doc_free(doc);
+  cap = (proposed ? strlen(proposed) : 0) + (ran ? strlen(ran) : 0) + 64;
+  msg = malloc(cap ? cap : 1);
+  if (!msg) {
+    free(spec);
+    free(proposed);
+    free(ran);
+    *out_text = strdup("ERROR: out of memory");
+    return 0;
+  }
+  snprintf(msg, cap ? cap : 1, "%s\n脚本输出:\n%s", proposed ? proposed : "", ran ? ran : "");
+  free(spec);
+  free(proposed);
+  free(ran);
+  *out_text = msg;
+  return 0;
 }

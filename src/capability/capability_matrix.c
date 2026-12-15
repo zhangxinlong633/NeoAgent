@@ -10,7 +10,10 @@ static const char *DEFAULT_PARAMS = "{\"type\":\"object\"}";
 
 static const char *PARAMS_READ =
     "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":"
-    "\"Relative path under workspace root\"}},\"required\":[\"path\"]}";
+    "\"Relative path under workspace root\"},"
+    "\"offset\":{\"type\":\"integer\",\"description\":\"0-based first line to return. Use with limit for large files.\"},"
+    "\"limit\":{\"type\":\"integer\",\"description\":\"How many lines to return from offset.\"}},"
+    "\"required\":[\"path\"]}";
 static const char *PARAMS_WRITE =
     "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},"
     "\"required\":[\"path\",\"content\"]}";
@@ -20,8 +23,13 @@ static const char *PARAMS_LIST =
 static const char *PARAMS_HTTP =
     "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}";
 static const char *PARAMS_GREP =
-    "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},"
-    "\"glob\":{\"type\":\"string\"}},\"required\":[\"pattern\"]}";
+    "{\"type\":\"object\",\"properties\":{"
+    "\"pattern\":{\"type\":\"string\",\"description\":\"Literal text, or a POSIX extended regex when regex=true\"},"
+    "\"path\":{\"type\":\"string\",\"description\":\"Directory or file under root to search; default .\"},"
+    "\"glob\":{\"type\":\"string\",\"description\":\"Optional filename filter, e.g. *.c or Makefile\"},"
+    "\"regex\":{\"type\":\"boolean\",\"description\":\"Treat pattern as a POSIX extended regex (default false = literal)\"},"
+    "\"context\":{\"type\":\"integer\",\"description\":\"Lines of context before and after each match (0-5, default 0)\"}},"
+    "\"required\":[\"pattern\"]}";
 static const char *PARAMS_RUN =
     "{\"type\":\"object\",\"properties\":{\"argv\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},"
     "\"description\":\"Executable relative to capability_matrix.root, then args (no shell)\"}},\"required\":[\"argv\"]}";
@@ -36,10 +44,31 @@ static const char *PARAMS_APPEND =
     "\"required\":[\"path\",\"content\"]}";
 static const char *PARAMS_EDIT =
     "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},"
-    "\"old_string\":{\"type\":\"string\",\"description\":\"Exact text to replace; must be unique unless replace_all\"},"
-    "\"new_string\":{\"type\":\"string\"},"
-    "\"replace_all\":{\"type\":\"boolean\",\"description\":\"Replace every occurrence (default false)\"}},"
-    "\"required\":[\"path\",\"old_string\",\"new_string\"]}";
+    "\"old_string\":{\"type\":\"string\",\"description\":\"Exact text to replace; must be unique unless replace_all. Omit when using start_line/end_line.\"},"
+    "\"new_string\":{\"type\":\"string\",\"description\":\"Replacement for old_string. Omit when using start_line/end_line.\"},"
+    "\"replace_all\":{\"type\":\"boolean\",\"description\":\"Replace every occurrence (default false)\"},"
+    "\"start_line\":{\"type\":\"integer\",\"description\":\"1-based first line to replace. Use with end_line + content instead of old_string when exact text is awkward.\"},"
+    "\"end_line\":{\"type\":\"integer\",\"description\":\"1-based last line to replace, inclusive. Same line as start_line replaces one line.\"},"
+    "\"content\":{\"type\":\"string\",\"description\":\"Replacement text for the start_line..end_line range. Empty string deletes those lines.\"}},"
+    "\"required\":[\"path\"]}";
+static const char *PARAMS_PATCH =
+    "{\"type\":\"object\",\"properties\":{\"edits\":{\"type\":\"array\",\"items\":{\"type\":\"object\","
+    "\"properties\":{"
+    "\"path\":{\"type\":\"string\",\"description\":\"Relative path under root\"},"
+    "\"old_string\":{\"type\":\"string\",\"description\":\"Exact text to replace (omit for line mode)\"},"
+    "\"new_string\":{\"type\":\"string\",\"description\":\"Replacement for old_string\"},"
+    "\"replace_all\":{\"type\":\"boolean\"},"
+    "\"start_line\":{\"type\":\"integer\",\"description\":\"1-based first line (line mode)\"},"
+    "\"end_line\":{\"type\":\"integer\",\"description\":\"1-based last line, inclusive (line mode)\"},"
+    "\"content\":{\"type\":\"string\",\"description\":\"Replacement lines for the range (line mode)\"}},"
+    "\"required\":[\"path\"]},"
+    "\"description\":\"Edits applied in order; same file may appear more than once\"}},"
+    "\"required\":[\"edits\"]}";
+static const char *PARAMS_OUTLINE =
+    "{\"type\":\"object\",\"properties\":{"
+    "\"path\":{\"type\":\"string\",\"description\":\"File or directory under root; default .\"},"
+    "\"glob\":{\"type\":\"string\",\"description\":\"Optional filename filter, e.g. *.c\"},"
+    "\"max\":{\"type\":\"integer\",\"description\":\"Max definition lines to return (default 200, cap 500)\"}}}";
 static const char *PARAMS_GLOB =
     "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\","
     "\"description\":\"Relative glob. * stays in one path segment; ** crosses directories.\"},"
@@ -213,10 +242,13 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
               "fs,read", "Newline-separated names.") != 0)
     return -1;
   if (add_row(m, "grep", CAP_SRC_BUILTIN,
-              "Search for a regex-like substring in files under the workspace root (literal match).",
+              "Search files under the workspace root for literal text, or a POSIX extended regex when "
+              "regex=true. Optionally return surrounding context lines; each hit is reported as "
+              "path:line:text so the next read_file/edit_file can use the line number.",
               PARAMS_GREP, CAP_EFFECT_READ, CAP_BUILTIN_GREP, NULL,
-              "Find which files contain a pattern.", "Do not use to read a known single file.",
-              "fs,search", "Matching lines or paths.") != 0)
+              "Find which files/lines contain a pattern, or locate a definition before editing.",
+              "Do not use to read a known single file (read_file) or list one directory (list_dir).",
+              "fs,search", "Matching lines as path:line:text.") != 0)
     return -1;
   if (add_row(m, "stat", CAP_SRC_BUILTIN,
               "Return type/size/mtime for a path under the workspace root.", PARAMS_STAT,
@@ -237,7 +269,8 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
   if (add_row(m, "edit_file", CAP_SRC_BUILTIN,
               "Replace an exact snippet in a file under the workspace root.",
               PARAMS_EDIT, CAP_EFFECT_WRITE, CAP_BUILTIN_EDIT_FILE, NULL,
-              "Change part of an existing file without rewriting the whole body.",
+              "Change part of an existing file without rewriting the whole body. "
+              "Either replace exact old_string, or replace a start_line..end_line range with content.",
               "Do not use when old_string is not unique, or to create a new file from scratch.",
               "fs,write,code", "OK with replacement count, or ERROR.") != 0)
     return -1;
@@ -247,6 +280,23 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
               "Find files by name or relative path pattern.",
               "Do not use to search file contents (grep) or to list one directory (list_dir).",
               "fs,search,code", "Newline-separated relative paths.") != 0)
+    return -1;
+  if (add_row(m, "apply_patch", CAP_SRC_BUILTIN,
+              "Apply several file edits as one unit. Each edit uses either exact old_string/new_string "
+              "or a 1-based start_line..end_line range plus content. All edits are validated in memory "
+              "first; if any edit fails, no file is written.",
+              PARAMS_PATCH, CAP_EFFECT_WRITE, CAP_BUILTIN_APPLY_PATCH, NULL,
+              "Change more than one file, or several places, and they must all succeed together.",
+              "Do not use for a single small replacement (edit_file) or to create brand-new files.",
+              "fs,write,code", "ok files=N edits=M, or ERROR naming the failing edit.") != 0)
+    return -1;
+  if (add_row(m, "outline", CAP_SRC_BUILTIN,
+              "List top-level definitions (functions, structs, classes, macros) with line numbers for one "
+              "file or a directory. A quick structural map of unfamiliar code before reading files.",
+              PARAMS_OUTLINE, CAP_EFFECT_READ, CAP_BUILTIN_OUTLINE, NULL,
+              "Need an overview of a module or repo to find where to start reading.",
+              "Do not use to read exact bodies (read_file) or find text matches (grep).",
+              "fs,search,code", "path:line: definition lines.") != 0)
     return -1;
 
   if (conf->tools.directory && conf->tools.directory[0]) {
@@ -294,7 +344,7 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
   if (conf->tools.http_fetch_enabled && conf->tools.http_allow_hosts &&
       conf->tools.http_allow_hosts[0]) {
     if (add_row(m, "http_get", CAP_SRC_BUILTIN,
-                "HTTPS GET for allowlisted hosts only. No redirects. Body truncated.", PARAMS_HTTP,
+                "HTTPS GET for allowlisted hosts only. Follows up to 3 redirects, re-checking the allowlist on every hop. Body truncated.", PARAMS_HTTP,
                 CAP_EFFECT_NETWORK, CAP_BUILTIN_HTTP_GET, NULL,
                 "Fetch HTTPS body from an allowlisted host.",
                 "Do not use for non-HTTPS or non-allowlisted hosts.", "network,http",

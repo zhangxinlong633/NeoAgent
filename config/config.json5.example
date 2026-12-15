@@ -63,7 +63,7 @@
     // Default pack: capabilities/{local,git,unix} via capabilities/manifest.json5.
     // See docs/examples.md §1.1「开箱组合」.
     directory: "capabilities",
-    max_rounds: 16,
+    max_rounds: 1600,
     shell_enabled: false,
     // Optional HTTPS fetch (builtin http_get). Hosts are exact match, case-insensitive:
     // http_fetch_enabled: true,

@@ -248,6 +248,22 @@ static int llm_post_body(const char *base_url, const char *api_key, const char *
     return -1;
   }
   if (code != 200) {
+    /* 把「HTTP 4xx + 一坨 JSON」翻译成用户能动手的下一步；原始响应仍保留一行，便于排查。 */
+    if (code == 401 || code == 403) {
+      fprintf(stderr,
+              "neo: LLM 鉴权失败（HTTP %ld）。当前 api_key 无效或已过期。\n"
+              "     改 config/config.json5 里的 model.api_key，或临时用 NEO_API_KEY=... 覆盖。\n"
+              "     当前 base_url=%s\n",
+              code, base_url ? base_url : "(null)");
+    } else if (code == 404) {
+      fprintf(stderr,
+              "neo: 端点或模型名不存在（HTTP 404）。检查 model.base_url / model.name；"
+              "base_url 应到 /v1，不带 /chat/completions。\n");
+    } else if (code == 429) {
+      fprintf(stderr, "neo: 被限流（HTTP 429）。稍后重试，或换 key / 降低并发。\n");
+    } else if (code >= 500) {
+      fprintf(stderr, "neo: 服务端错误（HTTP %ld）。通常是上游故障，稍后重试。\n", code);
+    }
     if (out->data && out->size)
       fprintf(stderr, "neo: LLM HTTP %ld: %.*s\n", code,
               (int)(out->size > 512 ? 512 : out->size), out->data);

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# neo cc_build_run：编译并运行一个 C 源文件（相对 capability_matrix.root）。
-# 仅读 NEO_TOOL_ARGS.source / .args，不拼 shell；产物写入 .neo/cc_build_run/。
+# neo cc_build_run：编译并运行 C 源文件（相对 capability_matrix.root）。
+# 仅读 NEO_TOOL_ARGS 的 source / sources / include / args，不拼 shell；产物写入 .neo/cc_build_run/。
+# 单文件：{"source":"hello.c"}；多文件工程：{"sources":["src/main.c","src/math_ops.c"],"include":["src"]}
 # 能力：capabilities/local/cc_build_run.json5
 set -euo pipefail
 
@@ -14,25 +15,68 @@ except json.JSONDecodeError:
     print("ERROR: bad NEO_TOOL_ARGS JSON", file=sys.stderr)
     sys.exit(2)
 
-src = obj.get("source") if isinstance(obj, dict) else None
-if not isinstance(src, str) or not src.strip():
-    print("ERROR: source (string) required", file=sys.stderr)
-    sys.exit(2)
-src = src.strip()
+PATH_RE = re.compile(r"[0-9A-Za-z_\-\./]+")
 
-# 路径沙箱：相对路径，禁止绝对路径与 .. 段
-if src.startswith("/") or ".." in src.split("/"):
-    print("ERROR: source must be a relative path without '..'", file=sys.stderr)
+
+def clean_rel(value, what):
+    """相对路径校验：禁绝对路径与 .. 段；只允许安全字符。"""
+    if not isinstance(value, str) or not value.strip():
+        print("ERROR: %s must be a non-empty string" % what, file=sys.stderr)
+        sys.exit(2)
+    value = value.strip()
+    if value.startswith("/") or ".." in value.split("/"):
+        print("ERROR: %s must be a relative path without '..'" % what, file=sys.stderr)
+        sys.exit(2)
+    if not PATH_RE.fullmatch(value):
+        print("ERROR: invalid %s path characters" % what, file=sys.stderr)
+        sys.exit(2)
+    return value
+
+
+sources = []
+if isinstance(obj, dict) and obj.get("sources") is not None:
+    if not isinstance(obj["sources"], list) or not obj["sources"]:
+        print("ERROR: sources must be a non-empty array", file=sys.stderr)
+        sys.exit(2)
+    if len(obj["sources"]) > 32:
+        print("ERROR: too many sources (max 32)", file=sys.stderr)
+        sys.exit(2)
+    sources = [clean_rel(s, "source") for s in obj["sources"]]
+elif isinstance(obj, dict) and obj.get("source") is not None:
+    sources = [clean_rel(obj["source"], "source")]
+else:
+    print("ERROR: source or sources required", file=sys.stderr)
     sys.exit(2)
-if not re.fullmatch(r"[0-9A-Za-z_\-\./]+", src):
-    print("ERROR: invalid source path characters", file=sys.stderr)
-    sys.exit(2)
-if not src.endswith(".c"):
-    print("ERROR: source must end with .c", file=sys.stderr)
-    sys.exit(2)
-if not os.path.isfile(src):
-    print("ERROR: source file not found: " + src, file=sys.stderr)
-    sys.exit(2)
+
+for src in sources:
+    if not src.endswith(".c"):
+        print("ERROR: source must end with .c: " + src, file=sys.stderr)
+        sys.exit(2)
+    if not os.path.isfile(src):
+        print("ERROR: source file not found: " + src, file=sys.stderr)
+        sys.exit(2)
+
+includes = []
+if isinstance(obj, dict) and obj.get("include") is not None:
+    if not isinstance(obj["include"], list):
+        print("ERROR: include must be an array of relative dirs", file=sys.stderr)
+        sys.exit(2)
+    if len(obj["include"]) > 16:
+        print("ERROR: too many include dirs", file=sys.stderr)
+        sys.exit(2)
+    for inc in obj["include"]:
+        rel = clean_rel(inc, "include")
+        if not os.path.isdir(rel):
+            print("ERROR: include dir not found: " + rel, file=sys.stderr)
+            sys.exit(2)
+        includes.append(rel)
+
+# 源文件各自所在目录自动加入搜索路径：多文件工程通常 #include 同级头文件。
+auto_dirs = []
+for src in sources:
+    d = os.path.dirname(src)
+    if d and d not in auto_dirs:
+        auto_dirs.append(d)
 
 extra = obj.get("args") or []
 if not isinstance(extra, list) or not all(isinstance(a, str) for a in extra):
@@ -63,14 +107,17 @@ if cc is None:
 
 outdir = os.path.join(".neo", "cc_build_run")
 os.makedirs(outdir, exist_ok=True)
-stem = os.path.splitext(os.path.basename(src))[0]
+# 多文件工程用第一个源文件的名字命名产物；单文件保持原样。
+stem = os.path.splitext(os.path.basename(sources[0]))[0]
 binary = os.path.join(outdir, stem)
 
+cmd = [cc, "-O0", "-Wall", "-o", binary]
+for d in includes + auto_dirs:
+    cmd.append("-I" + d)
+cmd.extend(sources)
+
 try:
-    build = subprocess.run(
-        [cc, "-O0", "-Wall", "-o", binary, src],
-        capture_output=True, text=True, timeout=60,
-    )
+    build = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 except subprocess.TimeoutExpired:
     print("ERROR: compile timed out", file=sys.stderr)
     sys.exit(1)
@@ -90,6 +137,7 @@ except subprocess.TimeoutExpired:
     sys.exit(1)
 
 print("compiler: " + cc)
+print("sources:  " + " ".join(sources))
 print("binary:   " + binary)
 print("exit:     %d" % run.returncode)
 print("--- stdout ---")

@@ -516,6 +516,179 @@ static int test_dispatch_builtins(void) {
     free(out);
     out = NULL;
   }
+  {
+    /* 按行号替换：长文件里逐字匹配容易对不上，行号是更稳的锚点。 */
+    char args[384];
+    if (neo_dispatch_tool(&conf, root, "write_file",
+                          "{\"path\":\"tests/fixtures/_cap_range_edit.txt\",\"content\":"
+                          "\"l1\\nl2\\nl3\\nl4\\nl5\\n\"}",
+                          &out, &out_len, 0) != 0) {
+      fprintf(stderr, "FAIL: line edit setup\n");
+      free(out);
+      unlink("tests/fixtures/_cap_range_edit.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    snprintf(args, sizeof(args),
+             "{\"path\":\"tests/fixtures/_cap_range_edit.txt\",\"start_line\":2,\"end_line\":4,"
+             "\"content\":\"X\\nY\\n\"}");
+    if (neo_dispatch_tool(&conf, root, "edit_file", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "ok replaced lines 2-4")) {
+      fprintf(stderr, "FAIL: line edit: %s\n", out ? out : "(null)");
+      free(out);
+      unlink("tests/fixtures/_cap_range_edit.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    snprintf(args, sizeof(args), "{\"path\":\"tests/fixtures/_cap_range_edit.txt\"}");
+    if (neo_dispatch_tool(&conf, root, "read_file", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "l1") || !strstr(out, "X") || !strstr(out, "Y") || !strstr(out, "l5") ||
+        strstr(out, "l2") || strstr(out, "l4")) {
+      fprintf(stderr, "FAIL: line edit readback: %s\n", out ? out : "(null)");
+      free(out);
+      unlink("tests/fixtures/_cap_range_edit.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    /* 越界要报错，不能静默写坏文件。 */
+    snprintf(args, sizeof(args),
+             "{\"path\":\"tests/fixtures/_cap_range_edit.txt\",\"start_line\":99,\"end_line\":99,"
+             "\"content\":\"nope\\n\"}");
+    if (neo_dispatch_tool(&conf, root, "edit_file", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "ERROR: start_line")) {
+      fprintf(stderr, "FAIL: line edit out of range: %s\n", out ? out : "(null)");
+      free(out);
+      unlink("tests/fixtures/_cap_range_edit.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    unlink("tests/fixtures/_cap_range_edit.txt");
+  }
+  {
+    /* 分段读：大文件不必整读，offset/limit 只回指定行。 */
+    char args[256];
+    if (neo_dispatch_tool(&conf, root, "write_file",
+                          "{\"path\":\"tests/fixtures/_cap_range.txt\",\"content\":"
+                          "\"L0zero\\nL1one\\nL2two\\nL3three\\nL4four\\n\"}",
+                          &out, &out_len, 0) != 0) {
+      fprintf(stderr, "FAIL: range setup\n");
+      free(out);
+      unlink("tests/fixtures/_cap_range.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    snprintf(args, sizeof(args),
+             "{\"path\":\"tests/fixtures/_cap_range.txt\",\"offset\":1,\"limit\":2}");
+    if (neo_dispatch_tool(&conf, root, "read_file", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "L1one") || !strstr(out, "L2two") || strstr(out, "L0zero") ||
+        strstr(out, "L3three")) {
+      fprintf(stderr, "FAIL: ranged read: %s\n", out ? out : "(null)");
+      free(out);
+      unlink("tests/fixtures/_cap_range.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    /* 越界要给出可操作的提示，而不是空返回。 */
+    snprintf(args, sizeof(args), "{\"path\":\"tests/fixtures/_cap_range.txt\",\"offset\":99}");
+    if (neo_dispatch_tool(&conf, root, "read_file", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "ERROR: offset")) {
+      fprintf(stderr, "FAIL: ranged read out of range: %s\n", out ? out : "(null)");
+      free(out);
+      unlink("tests/fixtures/_cap_range.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    unlink("tests/fixtures/_cap_range.txt");
+  }
+  {
+    /* apply_patch：多文件原子性 —— 第二个编辑失败时，第一个文件必须保持原样。 */
+    char args[768];
+    if (neo_dispatch_tool(&conf, root, "write_file",
+                          "{\"path\":\"tests/fixtures/_cap_patch_a.txt\",\"content\":\"AAA\\n\"}",
+                          &out, &out_len, 0) != 0 ||
+        neo_dispatch_tool(&conf, root, "write_file",
+                          "{\"path\":\"tests/fixtures/_cap_patch_b.txt\",\"content\":\"BBB\\n\"}",
+                          &out, &out_len, 0) != 0) {
+      fprintf(stderr, "FAIL: apply_patch setup\n");
+      free(out);
+      unlink("tests/fixtures/_cap_patch_a.txt");
+      unlink("tests/fixtures/_cap_patch_b.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    snprintf(args, sizeof(args),
+             "{\"edits\":[{\"path\":\"tests/fixtures/_cap_patch_a.txt\",\"old_string\":\"AAA\","
+             "\"new_string\":\"a11\"},{\"path\":\"tests/fixtures/_cap_patch_b.txt\","
+             "\"old_string\":\"BBB\",\"new_string\":\"b22\"}]}");
+    if (neo_dispatch_tool(&conf, root, "apply_patch", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "ok files=2")) {
+      fprintf(stderr, "FAIL: apply_patch ok case: %s\n", out ? out : "(null)");
+      free(out);
+      unlink("tests/fixtures/_cap_patch_a.txt");
+      unlink("tests/fixtures/_cap_patch_b.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    /* 第二条编辑的 old_string 不存在：整批放弃，a 文件仍是 a11。 */
+    snprintf(args, sizeof(args),
+             "{\"edits\":[{\"path\":\"tests/fixtures/_cap_patch_a.txt\",\"old_string\":\"a11\","
+             "\"new_string\":\"MUST_NOT_APPLY\"},{\"path\":\"tests/fixtures/_cap_patch_b.txt\","
+             "\"old_string\":\"NOPE\",\"new_string\":\"x\"}]}");
+    if (neo_dispatch_tool(&conf, root, "apply_patch", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "ERROR")) {
+      fprintf(stderr, "FAIL: apply_patch should fail: %s\n", out ? out : "(null)");
+      free(out);
+      unlink("tests/fixtures/_cap_patch_a.txt");
+      unlink("tests/fixtures/_cap_patch_b.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    snprintf(args, sizeof(args), "{\"path\":\"tests/fixtures/_cap_patch_a.txt\"}");
+    if (neo_dispatch_tool(&conf, root, "read_file", args, &out, &out_len, 0) != 0 || !out ||
+        !strstr(out, "a11") || strstr(out, "MUST_NOT_APPLY")) {
+      fprintf(stderr, "FAIL: apply_patch not atomic: %s\n", out ? out : "(null)");
+      free(out);
+      unlink("tests/fixtures/_cap_patch_a.txt");
+      unlink("tests/fixtures/_cap_patch_b.txt");
+      capability_matrix_free(&m);
+      config_free(&conf);
+      return 1;
+    }
+    free(out);
+    out = NULL;
+    unlink("tests/fixtures/_cap_patch_a.txt");
+    unlink("tests/fixtures/_cap_patch_b.txt");
+  }
   if (neo_dispatch_tool(&conf, root, "glob",
                         "{\"pattern\":\"_cap_matrix_tmp.txt\",\"path\":\"tests/fixtures\"}", &out,
                         &out_len, 0) != 0 ||

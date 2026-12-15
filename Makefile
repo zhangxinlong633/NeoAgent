@@ -47,6 +47,12 @@ $(OBJDIR)/%.o: src/%.c
 # 配置结构体一变，所有包含 config.h 的目标都要重编，避免字段错位段错误。
 $(filter-out $(OBJDIR)/vendor/%,$(OBJ)): src/core/config.h
 
+# 任何本地头文件改动都重编全部本地目标。
+# 本项目头文件小、对象少，全量重编比维护逐文件依赖更可靠：
+# 漏掉一次就会以「结构体字段错位」的形式表现为 401 / 段错误。
+NEO_LOCAL_HDRS = $(wildcard src/core/*.h src/llm/*.h src/capability/*.h src/dag/*.h src/memory/*.h)
+$(filter-out $(OBJDIR)/vendor/%,$(OBJ)): $(NEO_LOCAL_HDRS)
+
 # Third-party amalgamations: silence noisy pedantic warnings.
 $(OBJDIR)/vendor/yyjson.o: src/vendor/yyjson.c
 	@mkdir -p $(dir $@)
@@ -89,9 +95,9 @@ TEST_HTTP = src/core/neo_http.c
 
 TEST_PARSE_CMD = tests/test_parse_commands
 $(TEST_PARSE_CMD): tests/test_parse_commands.c src/core/config.c src/capability/capability_dir.c \
-		src/dag/dag_dir.c src/core/config.h src/vendor/yyjson.c
+		src/capability/command_tools.c src/dag/dag_dir.c src/core/config.h src/vendor/yyjson.c
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_parse_commands.c src/core/config.c \
-		src/capability/capability_dir.c src/dag/dag_dir.c src/vendor/yyjson.c
+		src/capability/capability_dir.c src/capability/command_tools.c src/dag/dag_dir.c src/vendor/yyjson.c
 
 TEST_CMD_EXEC = tests/test_command_exec
 $(TEST_CMD_EXEC): tests/test_command_exec.c src/capability/command_tools.c src/core/config.c \
@@ -102,9 +108,9 @@ $(TEST_CMD_EXEC): tests/test_command_exec.c src/capability/command_tools.c src/c
 
 TEST_PARSE_DAG = tests/test_parse_dags
 $(TEST_PARSE_DAG): tests/test_parse_dags.c src/core/config.c src/capability/capability_dir.c \
-		src/dag/dag_dir.c src/core/config.h src/vendor/yyjson.c
+		src/capability/command_tools.c src/dag/dag_dir.c src/core/config.h src/vendor/yyjson.c
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_parse_dags.c src/core/config.c \
-		src/capability/capability_dir.c src/dag/dag_dir.c src/vendor/yyjson.c
+		src/capability/capability_dir.c src/capability/command_tools.c src/dag/dag_dir.c src/vendor/yyjson.c
 
 TEST_DAG_SRCS = src/dag/dag.c src/dag/dag_dir.c src/capability/agent_tools.c \
 	src/capability/command_tools.c src/core/config.c src/core/neo_events.c $(TEST_HTTP) src/llm/llm.c \
@@ -161,10 +167,11 @@ $(TEST_NEO_EMBED): tests/test_neo_embed.c src/memory/neo_embed.c src/memory/neo_
 
 TEST_NEO_MEMORY = tests/test_neo_memory
 $(TEST_NEO_MEMORY): tests/test_neo_memory.c src/memory/neo_memory.c src/memory/neo_embed.c \
-		src/core/config.c src/capability/capability_dir.c src/dag/dag_dir.c $(TEST_VENDOR)
+		src/core/config.c src/capability/capability_dir.c src/capability/command_tools.c \
+		src/dag/dag_dir.c $(TEST_VENDOR)
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_neo_memory.c src/memory/neo_memory.c src/memory/neo_embed.c \
-		src/core/config.c src/capability/capability_dir.c src/dag/dag_dir.c src/vendor/yyjson.c \
-		$(LDFLAGS)
+		src/core/config.c src/capability/capability_dir.c src/capability/command_tools.c \
+		src/dag/dag_dir.c src/vendor/yyjson.c $(LDFLAGS)
 
 TEST_NEO_MD = tests/test_neo_md_term
 $(TEST_NEO_MD): tests/test_neo_md_term.c src/core/neo_md_term.c src/vendor/md4c.c
@@ -176,9 +183,9 @@ $(TEST_NEO_SESSION): tests/test_neo_session.c src/core/neo_session.c src/vendor/
 
 TEST_CONFIG_ROLES = tests/test_config_roles
 $(TEST_CONFIG_ROLES): tests/test_config_roles.c src/core/config.c src/capability/capability_dir.c \
-		src/dag/dag_dir.c src/core/config.h src/vendor/yyjson.c
+		src/capability/command_tools.c src/dag/dag_dir.c src/core/config.h src/vendor/yyjson.c
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_config_roles.c src/core/config.c \
-		src/capability/capability_dir.c src/dag/dag_dir.c src/vendor/yyjson.c
+		src/capability/capability_dir.c src/capability/command_tools.c src/dag/dag_dir.c src/vendor/yyjson.c
 
 test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TEST_DAG_TMPL) $(TEST_DAG_DAG) $(TEST_DAG_ON_FAIL) $(TEST_DAG_GOVERN) $(TEST_PLAN) $(TEST_CAP_MATRIX) $(TEST_NEO_EVENTS) $(TEST_TOOL_GUARD) $(TEST_NEO_EMBED) $(TEST_NEO_MEMORY) $(TEST_NEO_MD) $(TEST_NEO_SESSION) $(TEST_CONFIG_ROLES) neo
 	./$(TEST_PARSE_CMD)

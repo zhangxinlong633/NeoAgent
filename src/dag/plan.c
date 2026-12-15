@@ -579,7 +579,7 @@ int plan_materialize_config(const agent_config_t *base, const char *dags_json,
   yyjson_mut_obj_add_val(mdoc, tools, "root",
                          mut_str(mdoc, base->tools.root && base->tools.root[0] ? base->tools.root : "."));
   yyjson_mut_obj_add_int(mdoc, tools, "max_rounds",
-                         base->tools.max_rounds > 0 ? base->tools.max_rounds : 16);
+                         base->tools.max_rounds > 0 ? base->tools.max_rounds : 1600);
   if (base->tools.command_count > 0) {
     cmds = yyjson_mut_arr(mdoc);
     yyjson_mut_obj_add_val(mdoc, tools, "commands", cmds);

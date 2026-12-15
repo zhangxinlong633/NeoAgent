@@ -2,7 +2,7 @@
 
 Neo 在配置中启用 `capability_matrix` 后，会构建一张 **能力张量** 的名称视图，配置键仍叫 **Capability Matrix**。每一行是一个可执行能力（builtin / `commands` / MCP）。选型轴是 **domain × effect × place**，同一格里 **cost** 更小的本地能力优先。某一格失败时，对话循环不结束：在已经登记的行里沿同领域、更高 cost 或相邻领域挑下一格，把名字交回模型继续调用。不在矩阵外另起一套工具。`./neo "…"` 的 tool loop、workflow `type: tool`、以及 `neo plan` 的允许工具名，都按这张表的 `name` 分发。顶层键名优先 **`capability_matrix`**；旧键 **`tools`** 仍可读（stderr 提示改名）。
 
-当前内置能力：`read_file`、`write_file`、`append_file`、`edit_file`、`list_dir`、`stat`、`grep`、`glob`、`mkdir`；可选 `http_get`（需 `http_fetch_enabled` + `http_allow_hosts`）、`run_command`（需 `shell_enabled`）。
+当前内置能力：`read_file`、`write_file`、`append_file`、`edit_file`、`apply_patch`、`list_dir`、`stat`、`grep`、`glob`、`outline`、`mkdir`；可选 `http_get`（需 `http_fetch_enabled` + `http_allow_hosts`）、`run_command`（需 `shell_enabled`）。
 
 命令行走查样例见 [`manual.md`](manual.md)、[`examples.md`](examples.md)；能力目录布局见 [`../capabilities/README.md`](../capabilities/README.md)。
 
@@ -18,7 +18,7 @@ Neo 在配置中启用 `capability_matrix` 后，会构建一张 **能力张量*
     enabled: true,
     root: ".",
     directory: "capabilities",
-    max_rounds: 16,
+    max_rounds: 1600,
     max_read_bytes: 262144,
     list_dir_max_entries: 256,
     http_fetch_enabled: false,
@@ -58,11 +58,12 @@ Neo 在配置中启用 `capability_matrix` 后，会构建一张 **能力张量*
 | 工具 | 说明 |
 |------|------|
 | `list_dir` | 参数 `path`；非递归列目录。 |
-| `grep` | 参数 `pattern`（必填）、可选 `path`（默认 `.`）、可选 `glob`（如 `*.md`）；在 `capability_matrix.root` 下按行做字面量匹配，有匹配数上限。 |
+| `outline` | 参数 `path`（文件或目录，默认 `.`）、可选 `glob`（如 `*.c`）、可选 `max`（默认 200，上限 500）。按启发式列出顶层定义（函数、`struct`/`enum`/`union`、`typedef`、有意义的 `#define`、以及 `def`/`class`/`function`/`func` 等关键字），输出 `path:line: 定义`。用来快速摸清一个模块从哪读起，不是语法分析器。 |
+| `grep` | 参数 `pattern`（必填）、可选 `path`（默认 `.`）、可选 `glob`（如 `*.c`）、可选 `regex`（`true` 时按 POSIX 扩展正则）、可选 `context`（0–5，命中行前后各带几行）。输出为 `path:line:text`，命中间隙用 `--` 分隔。行号可直接喂给 `edit_file` 的行号模式。 |
 | `stat` | 参数 `path`；返回 `type` / `size` / `mtime`（沙箱内）。 |
 | `mkdir` | 参数 `path`；可选 `parents: true` 创建中间目录。 |
 | `append_file` | 参数 `path` + `content`；追加写入（文件不存在则创建）。 |
-| `edit_file` | 参数 `path`、`old_string`、`new_string`；可选 `replace_all`。默认 `old_string` 必须在文件中恰好出现一次。 |
+| `edit_file` | 两种模式：**按文本** `path` + `old_string` + `new_string`（可选 `replace_all`，默认 `old_string` 必须恰好出现一次）；**按行号** `path` + `start_line` + `end_line` + `content`（1 起算，含首尾；`content` 为空串即删除这些行，行号越界会报错）。长文件逐字匹配容易对不上时用行号模式。 |
 | `glob` | 参数 `pattern`；可选 `path`（默认 `.`）。`*` 不跨 `/`，`**` 跨目录。pattern 不含 `/` 时只匹配文件名。跳过 `.git`。结果数受 `list_dir_max_entries` 限制。 |
 | `run_command` | 仅当 `shell_enabled: true`；参数 `argv` 为字符串数组（**无 shell**）。`argv[0]` 规则与 `commands` 相同（相对 root 或显式绝对路径）。 |
 | `http_get` | 仅当 `http_fetch_enabled: true` 且配置了 `http_allow_hosts`；HTTPS、无重定向。 |
@@ -154,7 +155,7 @@ capability_matrix: {
 | 工具 | 说明 |
 |------|------|
 | `list_dir` | 参数 `path` 为相对 `capability_matrix.root` 的目录路径；返回该目录下条目名列表（有上限，见 `list_dir_max_entries`）。 |
-| `http_get` | 仅当 `http_fetch_enabled: true` 且 `http_allow_hosts` 配置了允许的主机名时出现；参数 `url` 必须为 `https://` 且 URL 的主机名（大小写不敏感）在允许列表中；不跟随 3xx；正文截断至 `http_fetch_max_bytes`。 |
+| `http_get` | 仅当 `http_fetch_enabled: true` 且 `http_allow_hosts` 配置了允许的主机名时出现；参数 `url` 必须为 `https://` 且 URL 的主机名（大小写不敏感）在允许列表中；**逐跳跟随最多 3 次 3xx**，每一跳都重新校验 https 与主机白名单，只跟随 https 绝对地址或同站 `/` 路径；正文截断至 `http_fetch_max_bytes`。 |
 
 ---
 
@@ -268,11 +269,41 @@ cat demo-tool.txt
 | 工具是否执行 | 以 stderr 是否出现 `neo tool: <name>` 为准 |
 | 最终给用户的话 | 一律在 **stdout** |
 | 工具返回给模型的内容 | 纯文本；错误时多为 `ERROR: ...` 前缀 |
-| 路径规则 | `read_file` / `write_file` / `append_file` / `edit_file` / `list_dir` / `stat` / `mkdir` / `grep` / `glob`：相对 `capability_matrix.root`；禁止绝对路径、禁止路径段中出现 `..` |
+| 路径规则 | `read_file` / `write_file` / `append_file` / `edit_file` / `apply_patch` / `list_dir` / `stat` / `mkdir` / `grep` / `glob`：相对 `capability_matrix.root`；禁止绝对路径、禁止路径段中出现 `..` |
 
 ### 1.6 长程上下文
 
 工具结果超过 `capability_matrix.offload_bytes`（默认 **16384**，`0` 关闭）时，正文写入 `.neo/offload/tool-*.txt`，返回给模型的是路径、字节数和约 400 字预览。对话工具循环的历史超过 `context_chars`（默认 **98304**，`0` 关闭）时，整段历史卸到 `.neo/offload/hist-*.txt`，请求里只保留后半段。这是长程执行的上下文卸载，不是自动摘要，也不是子代理。
+
+### 1.7 大文件分段读
+
+`read_file` 支持按行取一段，不必整读也不需把整文件卸到 offload：
+
+```json5
+{ "path": "src/capability/agent_tools.c", "offset": 680, "limit": 60 }
+```
+
+- `offset`：0 起的起始行；`limit`：取多少行。只传其一即可。
+- 不带 `offset`/`limit` 时整读；超过 `max_read_bytes` 会返回错误并**给出分段读示例**，而不是只报「file too large」。
+- 到达 `max_read_bytes` 上限时截断并提示用 `offset` 续读；`offset` 越界返回总行数。
+- 分段读不计入「同一路径反复访问」的绕圈判定（上限从 4 次放宽到 40 次），因为它正是读大文件的正确方式。
+
+### 1.8 工具轮次用尽
+
+`capability_matrix.max_rounds`（默认 **1600**）是工具循环上限。用尽时不会再整轮丢弃：
+
+1. 先**不带工具**再问一次模型，用已经拿到的材料作答；
+2. 若这次也失败，才回落成一句如实说明（写成功了就说写了什么，没写成就说明没能在限定次数内得出结论）。
+
+因此 `max_rounds` 设小只会让答案变短，不会把已查到的事实一起丢掉。
+
+### 1.9 抓取护栏
+同一次任务里，抓取类调用（`http_get` / `unix_curl` / `weather_wttr` / `stock_brief`）：
+
+- 完全相同的请求最多 2 次，第三次会被拦下；
+- 整轮总量上限 8 次。模型靠换 UA、换 `m.` 子域、换查询参数绕过精确匹配时，按总量兜底。
+
+被拦时的提示会要求它停止重试、给出手上已确认的结论。典型场景是目标站点挂验证码：继续换参数不会改变结果。
 
 ---
 

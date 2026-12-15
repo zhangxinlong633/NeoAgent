@@ -22,6 +22,8 @@ void neo_http_response_free(neo_http_response_t *r) {
   r->body = NULL;
   r->body_len = 0;
   r->status = 0;
+  free(r->location);
+  r->location = NULL;
 }
 
 static void neo_http_response_clear(neo_http_response_t *out) {
@@ -29,6 +31,7 @@ static void neo_http_response_clear(neo_http_response_t *out) {
   out->body = NULL;
   out->body_len = 0;
   out->status = 0;
+  out->location = NULL;
 }
 
 /* Bear 的 connection_timeout 以毫秒计（IPv4 connect 路径）；默认仅 2s。 */
@@ -157,6 +160,16 @@ static int neo_http_finish(BearHttpsRequest *req, BearHttpsResponse *resp, size_
     goto done;
   }
   out->status = (long)BearHttpsResponse_get_status_code(resp);
+  /* 3xx 的跳转目标：交给上层决定跟不跟（上层还要按白名单逐跳校验）。 */
+  if (out->status >= 300 && out->status < 400) {
+    const char *loc = BearHttpsResponse_get_header_value_by_key(resp, "Location");
+    if (!loc) loc = BearHttpsResponse_get_header_value_by_sanitized_key(resp, "Location");
+    if (loc && loc[0]) {
+      size_t n = strlen(loc);
+      out->location = malloc(n + 1);
+      if (out->location) memcpy(out->location, loc, n + 1);
+    }
+  }
   if (neo_http_copy_body(resp, max_body, out) != 0) goto done;
   rc = 0;
 done:

@@ -327,7 +327,7 @@ void config_init(agent_config_t *c) {
   c->memory.vector_top_k = 5;
   c->memory.vector_dims = 64;
   c->memory.auto_store_max_chars = 500;
-  c->tools.max_rounds = 16;
+  c->tools.max_rounds = 1600;
   c->tools.max_read_bytes = 262144;
   c->tools.list_dir_max_entries = 256;
   c->tools.offload_bytes = 16384;

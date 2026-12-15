@@ -18,10 +18,6 @@ int capability_dir_load_into_config(agent_config_t *conf);
  */
 int capability_dir_propose(const agent_config_t *conf, const char *args_json, char **out_text);
 
-/* 万能能力：把用户原问题交给模型，要一条新能力草稿并写到 proposed/，同时带回直接回答。
- * 调用方释放 *out_text。 */
-int capability_dir_universal(const agent_config_t *conf, const char *args_json, char **out_text);
-
 /* 从 manifest 解析 proposed 子目录名（默认 "proposed"）；堆分配，调用方 free。 */
 char *capability_dir_proposed_subdir(const agent_config_t *conf);
 
