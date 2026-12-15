@@ -25,6 +25,7 @@ SRC = \
 	src/capability/capability_matrix.c \
 	src/capability/capability_dir.c \
 	src/capability/mcp_stdio.c \
+	src/capability/tool_guard.c \
 	src/dag/dag.c \
 	src/dag/dag_dir.c \
 	src/dag/plan.c \
@@ -73,6 +74,8 @@ clean:
 		tests/test_dag_govern \
 		tests/test_plan_extract \
 		tests/test_capability_matrix \
+		tests/test_neo_events \
+		tests/test_tool_guard \
 		tests/test_neo_embed \
 		tests/test_neo_memory \
 		tests/test_neo_md_term \
@@ -106,6 +109,7 @@ $(TEST_PARSE_DAG): tests/test_parse_dags.c src/core/config.c src/capability/capa
 TEST_DAG_SRCS = src/dag/dag.c src/dag/dag_dir.c src/capability/agent_tools.c \
 	src/capability/command_tools.c src/core/config.c src/core/neo_events.c $(TEST_HTTP) src/llm/llm.c \
 	src/capability/capability_matrix.c src/capability/capability_dir.c src/capability/mcp_stdio.c \
+	src/capability/tool_guard.c \
 	src/memory/neo_memory.c src/memory/neo_embed.c \
 	$(TEST_VENDOR)
 
@@ -137,15 +141,19 @@ TEST_CAP_MATRIX = tests/test_capability_matrix
 $(TEST_CAP_MATRIX): tests/test_capability_matrix.c src/capability/capability_matrix.c \
 		src/capability/capability_dir.c src/dag/dag_dir.c src/capability/mcp_stdio.c \
 		src/core/config.c src/core/neo_events.c $(TEST_HTTP) src/capability/agent_tools.c src/capability/command_tools.c \
-		src/llm/llm.c src/memory/neo_memory.c src/memory/neo_embed.c $(TEST_VENDOR)
+		src/capability/tool_guard.c src/llm/llm.c src/memory/neo_memory.c src/memory/neo_embed.c $(TEST_VENDOR)
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_capability_matrix.c src/capability/capability_matrix.c \
 		src/capability/capability_dir.c src/dag/dag_dir.c src/capability/mcp_stdio.c \
 		src/core/config.c src/core/neo_events.c $(TEST_HTTP) src/capability/agent_tools.c src/capability/command_tools.c \
-		src/llm/llm.c src/memory/neo_memory.c src/memory/neo_embed.c $(TEST_VENDOR) $(LDFLAGS)
+		src/capability/tool_guard.c src/llm/llm.c src/memory/neo_memory.c src/memory/neo_embed.c $(TEST_VENDOR) $(LDFLAGS)
 
 TEST_NEO_EVENTS = tests/test_neo_events
 $(TEST_NEO_EVENTS): tests/test_neo_events.c src/core/neo_events.c
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_neo_events.c src/core/neo_events.c
+
+TEST_TOOL_GUARD = tests/test_tool_guard
+$(TEST_TOOL_GUARD): tests/test_tool_guard.c src/capability/tool_guard.c src/capability/tool_guard.h
+	$(CC) $(TEST_CFLAGS) -o $@ tests/test_tool_guard.c src/capability/tool_guard.c
 
 TEST_NEO_EMBED = tests/test_neo_embed
 $(TEST_NEO_EMBED): tests/test_neo_embed.c src/memory/neo_embed.c src/memory/neo_embed.h
@@ -172,7 +180,7 @@ $(TEST_CONFIG_ROLES): tests/test_config_roles.c src/core/config.c src/capability
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_config_roles.c src/core/config.c \
 		src/capability/capability_dir.c src/dag/dag_dir.c src/vendor/yyjson.c
 
-test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TEST_DAG_TMPL) $(TEST_DAG_DAG) $(TEST_DAG_ON_FAIL) $(TEST_DAG_GOVERN) $(TEST_PLAN) $(TEST_CAP_MATRIX) $(TEST_NEO_EVENTS) $(TEST_NEO_EMBED) $(TEST_NEO_MEMORY) $(TEST_NEO_MD) $(TEST_NEO_SESSION) $(TEST_CONFIG_ROLES) neo
+test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TEST_DAG_TMPL) $(TEST_DAG_DAG) $(TEST_DAG_ON_FAIL) $(TEST_DAG_GOVERN) $(TEST_PLAN) $(TEST_CAP_MATRIX) $(TEST_NEO_EVENTS) $(TEST_TOOL_GUARD) $(TEST_NEO_EMBED) $(TEST_NEO_MEMORY) $(TEST_NEO_MD) $(TEST_NEO_SESSION) $(TEST_CONFIG_ROLES) neo
 	./$(TEST_PARSE_CMD)
 	./$(TEST_CMD_EXEC)
 	./$(TEST_PARSE_DAG)

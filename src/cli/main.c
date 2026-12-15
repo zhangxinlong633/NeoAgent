@@ -1115,10 +1115,12 @@ int main(int argc, char **argv) {
     }
 
     if (out_json) {
-      /* 有工具时，content 是各步工具原文按序拼接，不是模型最后写的那段话。 */
+      /* content 必须是模型的最终回答；工具原文另放 neo.tool_outputs。
+       * 早先这里把工具原文拼进 content，导致调用过工具时客户端拿到的是
+       * 「排查字段表」而不是结论——聊天界面与 SDK 都会当成回答读走。 */
       char *joined = neo_tool_outputs_joined();
-      const char *text = joined ? joined : resp.data;
-      size_t text_len = joined ? strlen(joined) : resp.size;
+      const char *text = resp.data ? resp.data : (joined ? joined : "");
+      size_t text_len = resp.data ? resp.size : (joined ? strlen(joined) : 0);
       if (plan_out && plan_out[0]) {
         out_fp = fopen(plan_out, "w");
         if (!out_fp) {

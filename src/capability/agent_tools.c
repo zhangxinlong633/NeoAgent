@@ -10,6 +10,7 @@
 #include "neo_events.h"
 #include "neo_http.h"
 #include "neo_memory.h"
+#include "tool_guard.h"
 #include "yyjson.h"
 #include <ctype.h>
 #include <errno.h>
@@ -695,6 +696,8 @@ static int tool_read_file(const agent_config_t *conf, const char *root_real, con
   return 0;
 }
 
+static int mkdir_p_under_root(const char *root_real, const char *rel, char *err, size_t err_cap);
+
 static int tool_write_file(const agent_config_t *conf, const char *root_real, const char *args_json, NeoBuf *result) {
   (void)conf;
   char rel[PATH_MAX];
@@ -710,24 +713,74 @@ static int tool_write_file(const agent_config_t *conf, const char *root_real, co
     return neo_buf_append(result, "ERROR: missing content", 0);
   }
   char full[PATH_MAX];
+  /* 父目录不在时先建好：resolve_under_root 对新文件要 realpath 父目录，
+   * 父目录不存在就直接失败；而模型往往先 write_file 才想起 mkdir。
+   * 只对安全相对路径动手，越界路径仍会被下面的 resolve 拒掉。 */
+  if (path_is_safe_rel(rel) && strlen(rel) < sizeof(full)) {
+    char parent[PATH_MAX];
+    size_t i;
+    size_t slash = 0;
+    memcpy(parent, rel, strlen(rel) + 1);
+    for (i = 0; parent[i]; i++)
+      if (parent[i] == '/') slash = i;
+    if (slash > 0) {
+      char err[128];
+      parent[slash] = '\0';
+      (void)mkdir_p_under_root(root_real, parent, err, sizeof(err));
+    }
+  }
   if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
     free(content);
-    return neo_buf_append(result, "ERROR: path not allowed", 0);
-  }
-  FILE *f = fopen(full, "wb");
-  if (!f) {
-    free(content);
-    neo_buf_append(result, "ERROR: write failed: ", 0);
-    neo_json_escape(strerror(errno), result);
+    /* 说明为什么被拒，并给出可照做的下一步。只说 "not allowed" 模型会反复重试同一个路径。 */
+    neo_buf_append(result, "ERROR: path not allowed: ", 0);
+    neo_json_escape(rel, result);
+    if (rel[0] == '/')
+      neo_buf_append(result, " (绝对路径不行，请改用仓库相对路径，例如 var/work/x.py)", 0);
+    else if (strstr(rel, ".."))
+      neo_buf_append(result, " (不能包含 ..，请留在仓库根之下)", 0);
+    else
+      neo_buf_append(result, " (路径越出沙箱根或落在禁写目录；请用仓库相对路径)", 0);
     return 0;
   }
-  size_t L = strlen(content);
-  if (fwrite(content, 1, L, f) != L) {
-    fclose(f);
-    free(content);
-    return neo_buf_append(result, "ERROR: short write", 0);
+  /* 原子写：先写同目录临时文件再 rename。
+   * 直接 fopen(full,"wb") 中途失败（磁盘满、进程被杀）会留下半截文件，
+   * 而模型下次读到半截内容会以为已经写好了。 */
+  {
+    char tmp_path[PATH_MAX];
+    FILE *f;
+    size_t L = strlen(content);
+    if (snprintf(tmp_path, sizeof(tmp_path), "%s.neotmp", full) >= (int)sizeof(tmp_path)) {
+      free(content);
+      return neo_buf_append(result, "ERROR: path too long for temp file", 0);
+    }
+    f = fopen(tmp_path, "wb");
+    if (!f) {
+      free(content);
+      neo_buf_append(result, "ERROR: write failed: ", 0);
+      neo_json_escape(strerror(errno), result);
+      return 0;
+    }
+    if (fwrite(content, 1, L, f) != L) {
+      fclose(f);
+      unlink(tmp_path);
+      free(content);
+      return neo_buf_append(result, "ERROR: short write (nothing written)", 0);
+    }
+    if (fclose(f) != 0) {
+      unlink(tmp_path);
+      free(content);
+      neo_buf_append(result, "ERROR: flush failed: ", 0);
+      neo_json_escape(strerror(errno), result);
+      return 0;
+    }
+    if (rename(tmp_path, full) != 0) {
+      unlink(tmp_path);
+      free(content);
+      neo_buf_append(result, "ERROR: rename failed: ", 0);
+      neo_json_escape(strerror(errno), result);
+      return 0;
+    }
   }
-  fclose(f);
   free(content);
   return neo_buf_append(result, "ok", 0);
 }
@@ -1535,6 +1588,12 @@ static int approve_side_effect(const agent_config_t *conf, const char *effect, c
   return 0;
 }
 
+/* 本次任务里成功写入的次数。轮次耗尽时用它判断「活到底干完没有」。 */
+static int g_write_ok;
+
+void neo_agent_tools_reset_write_progress(void) { g_write_ok = 0; }
+int neo_agent_tools_write_progress(void) { return g_write_ok; }
+
 int neo_dispatch_tool(const agent_config_t *conf, const char *root_real,
                       const char *name, const char *args_json,
                       char **out_text, size_t *out_len,
@@ -1570,6 +1629,11 @@ int neo_dispatch_tool(const agent_config_t *conf, const char *root_real,
     if (recorded_ok && result.s &&
         (strncmp(result.s, "ERROR:", 6) == 0 || strncmp(result.s, "EXIT:", 5) == 0))
       recorded_ok = 0;
+    if (recorded_ok && effect && strcmp(effect, "write") == 0) {
+      g_write_ok++;
+      /* 写成功之后，浏览预算重新开始算。 */
+      neo_guard_note_write();
+    }
     neo_run_record_capability(name, effect, recorded_ok, neo_events_now_ms() - t0);
   }
   if (r != 0) {
@@ -1666,6 +1730,8 @@ int agent_run_with_tools(
   char root_real[PATH_MAX];
   const char *root = (conf->tools.root && conf->tools.root[0]) ? conf->tools.root : ".";
   neo_tool_trace_reset();
+  neo_guard_reset();
+  neo_agent_tools_reset_write_progress();
   g_universal_used = 0;
   free(g_universal_answer);
   g_universal_answer = NULL;
@@ -1834,6 +1900,19 @@ int agent_run_with_tools(
           char *tout = NULL;
           size_t tlen = 0;
           int failed;
+          const char *guarded;
+          /* 同一份只读材料反复看是死循环的典型征兆：直接挡，并让模型去动手。 */
+          guarded = neo_guard_check(calls[ci].name ? calls[ci].name : "",
+                                   calls[ci].arguments ? calls[ci].arguments : "{}");
+          if (guarded) {
+            neo_buf_append(&hist, ",{\"role\":\"tool\",\"tool_call_id\":\"", 0);
+            neo_json_escape(calls[ci].id, &hist);
+            neo_buf_append(&hist, "\",\"content\":\"", 0);
+            neo_json_escape(guarded, &hist);
+            neo_buf_append(&hist, "\"}", 0);
+            neo_run_record_capability(calls[ci].name, "read", 0, 0);
+            continue;
+          }
           /* 失败不终止本轮。把张量下一格附在工具结果里，让模型接着做完。 */
           failed = neo_dispatch_tool(conf, root_real, calls[ci].name ? calls[ci].name : "",
                                      calls[ci].arguments ? calls[ci].arguments : "{}", &tout, &tlen,
@@ -1879,6 +1958,25 @@ int agent_run_with_tools(
     neo_json_escape(user_message, &body);
     neo_buf_append(&body, "\"}", 0);
     /* hist carries assistant+tool messages for next iteration */
+  }
+
+  /* 轮次用尽但已经写成功过：活干完了，只是模型还在空转读材料。
+   * 这时报失败会把已经落盘的结果一起丢掉，是最差的体验；如实说「写完了但没做最终确认」。 */
+  if (neo_agent_tools_write_progress() > 0) {
+    static const char exhausted_msg[] =
+        "已按目标把文件写入工作区，但工具轮次在收尾前用完，没能做最后的确认说明。"
+        "请直接检查上面写入的文件内容。";
+    fprintf(stderr, "neo: tool max_rounds exceeded (writes=%d, keeping result)\n",
+            neo_agent_tools_write_progress());
+    neo_buf_free(&body);
+    neo_buf_free(&hist);
+    if (out_text->data) {
+      free(out_text->data);
+      out_text->data = NULL;
+    }
+    out_text->data = strdup(exhausted_msg);
+    out_text->size = out_text->data ? strlen(out_text->data) : 0;
+    return out_text->data ? 0 : -1;
   }
 
   fprintf(stderr, "neo: tool max_rounds exceeded\n");

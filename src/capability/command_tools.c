@@ -55,10 +55,14 @@ static int path_has_dotdot(const char *p) {
   return 0;
 }
 
-/* 解析 argv[0]：
- * - 相对路径：拼到 root 下并 realpath，须仍落在 root 内（与读写沙箱一致）。
- * - 绝对路径：允许（能力文件即白名单）；realpath 后须为普通文件且可执行；禁止含 .. 段。
- * 不拼 shell、不查 PATH 裸名。 */
+/*
+ * 解析 argv[0]：
+ * - 绝对路径：允许（能力文件即白名单）；realpath 后须为普通文件且可执行。
+ * - 含 `/` 的相对路径：拼到 root 下并 realpath，须仍落在 root 内。
+ * - 裸名（如 python3、ls）：按 PATH 查找。运行程序不可能绕过这一步，
+ *   否则模型写了脚本也没法执行。
+ * 不拼 shell；禁止含 .. 段。
+ */
 static int resolve_argv0(const char *root_real, const char *argv0, char *out, size_t out_sz) {
   char joined[PATH_MAX];
   char resolved[PATH_MAX];
@@ -74,6 +78,31 @@ static int resolve_argv0(const char *root_real, const char *argv0, char *out, si
     if (strlen(resolved) + 1 > out_sz) return -1;
     memcpy(out, resolved, strlen(resolved) + 1);
     return 0;
+  }
+
+  /* 裸名走 PATH：逐个目录 realpath + 可执行检查。 */
+  if (!strchr(argv0, '/')) {
+    const char *env_path = getenv("PATH");
+    const char *p = env_path && env_path[0] ? env_path : "/usr/local/bin:/usr/bin:/bin";
+    while (*p) {
+      const char *colon = strchr(p, ':');
+      size_t dir_len = colon ? (size_t)(colon - p) : strlen(p);
+      if (dir_len > 0 && dir_len < sizeof(resolved) - strlen(argv0) - 2) {
+        snprintf(resolved, sizeof(resolved), "%.*s/%s", (int)dir_len, p, argv0);
+        if (realpath(resolved, joined)) {
+          if (stat(joined, &st) == 0 && S_ISREG(st.st_mode) && access(joined, X_OK) == 0) {
+            if (strlen(joined) + 1 <= out_sz) {
+              memcpy(out, joined, strlen(joined) + 1);
+              return 0;
+            }
+            return -1;
+          }
+        }
+      }
+      if (!colon) break;
+      p = colon + 1;
+    }
+    return -1;
   }
 
   if (snprintf(joined, sizeof(joined), "%s/%s", root_real, argv0) >= (int)sizeof(joined))
