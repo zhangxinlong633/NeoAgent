@@ -12,6 +12,7 @@
 #include "llm.h"
 #include "neo_md_term.h"
 #include "neo_memory.h"
+#include "neo_prompt.h"
 #include "neo_session.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,6 +141,7 @@ static void build_system_prompt(agent_config_t *conf, const char *user_message, 
             "\n\n## Tools (executed by host)\n"
             "Capabilities below are executed by Neo (Capability Matrix). "
             "Prefer tool calls / existing DAGs over inventing shell.\n"
+            NEO_PROMPT_PATH_RULE
             "### Capability Matrix\n",
             cap - strlen(out) - 1);
     capability_matrix_init(&mx);
@@ -1828,6 +1830,41 @@ int run_daemon_stdin(agent_config_t *conf, int debug, int verbose, int render,
         }
       }
       continue;
+    }
+    /* 提示里给出的命令（neo -C <目录> "问题"）被粘贴回来时，就在本进程内执行：
+     * 解析出目录与问题，切过去再照常处理，而不是 fork 一个可能更旧的 neo。 */
+    if (getenv("NEO_SHELL") && getenv("NEO_SHELL")[0] &&
+        (strncmp(line_buf, "neo ", 4) == 0 || strncmp(line_buf, "./neo ", 6) == 0)) {
+      const char *p = strstr(line_buf, "-C ");
+      if (p) {
+        char dir[1024];
+        const char *d = p + 3;
+        size_t di = 0;
+        while (*d == ' ') d++;
+        if (*d == '"' || *d == '\'') d++;
+        while (*d && *d != ' ' && *d != '"' && *d != '\'' && di + 1 < sizeof(dir))
+          dir[di++] = *d++;
+        dir[di] = '\0';
+        /* 目录之后：跳过收尾引号与空格，剩下的才是真正的问题。 */
+        while (*d == '"' || *d == '\'' || *d == ' ') d++;
+        if (dir[0] && *d && chdir(dir) == 0) {
+          if (daemon_term_color()) fprintf(stderr, "%s↳ cd %s%s\n", D_DIM, dir, D_RESET);
+          else fprintf(stderr, "cd %s\n", dir);
+          {
+            size_t qn = strlen(d);
+            /* 去掉问题末尾的收尾引号 */
+            while (qn > 0 && (d[qn - 1] == '"' || d[qn - 1] == '\'')) qn--;
+            if (qn >= LINE_MAX) qn = LINE_MAX - 1;
+            memcpy(line_buf, d, qn);
+            line_buf[qn] = '\0';
+            len = qn;
+          }
+          if (len == 0) continue;
+        } else if (dir[0]) {
+          fprintf(stderr, "neo: 进不去 %s\n", dir);
+          continue;
+        }
+      }
     }
     (void)neo_memory_auto_store(conf, line_buf, verbose || debug);
     build_system_prompt(conf, line_buf, system_prompt, SYSTEM_MAX, verbose || debug);

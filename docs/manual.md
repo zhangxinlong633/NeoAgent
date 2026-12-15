@@ -122,6 +122,8 @@ neo -C /Users/me/git/other-repo "用 outline 看下结构，再说明它是什�
 
 在 `neo shell` 里也可以直接 `cd /Users/me/git/other-repo`，沙箱根会跟着变。
 
+提示里给出的 `neo -C …` 命令可以原样粘回 `neo shell`：shell 会在**当前进程**里解析出目录与问题，先切过去再继续分析 —— 既不会 fork 一个可能是旧版本的 `neo`，也不会把它当成一句普通中文再问一遍模型。
+
 ---
 
 ## 4. 对话与会话

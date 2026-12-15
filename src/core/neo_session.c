@@ -210,6 +210,33 @@ int neo_session_load(const char *id, llm_message_t **out_msgs, int *n) {
     count++;
   }
   yyjson_doc_free(doc);
+  /* 折叠完全重复的相邻问答。历史上同一个越界问题问三遍就会存三份同样的
+   * "无法读取，请二选一"，模型随后把上一轮的自己当范例照抄，
+   * 即使提示词已经改好也照旧回答。这里在加载时清掉这种回音。 */
+  {
+    int w = 0, r = 0;
+    while (r < count) {
+      if (r + 1 < count && msgs[r].role && msgs[r + 1].role &&
+          strcmp(msgs[r].role, "user") == 0 && strcmp(msgs[r + 1].role, "assistant") == 0) {
+        int dup = 0;
+        if (w >= 2 && msgs[w - 2].content && msgs[w - 1].content && msgs[r].content &&
+            msgs[r + 1].content &&
+            strcmp(msgs[w - 2].content, msgs[r].content) == 0 &&
+            strcmp(msgs[w - 1].content, msgs[r + 1].content) == 0)
+          dup = 1;
+        if (dup) {
+          free((void *)msgs[r].role);
+          free((void *)msgs[r].content);
+          free((void *)msgs[r + 1].role);
+          free((void *)msgs[r + 1].content);
+          r += 2;
+          continue;
+        }
+      }
+      msgs[w++] = msgs[r++];
+    }
+    count = w;
+  }
   *out_msgs = msgs;
   *n = count;
   return 0;
@@ -313,6 +340,14 @@ int neo_session_append_turn(const char *id, const char *user, const char *assist
   max_msg = max_turns * 2;
 
   if (neo_session_load(id, &msgs, &n) != 0) return -1;
+  /* 最后一条问答与这次完全相同就不再重复落盘，避免同一句错误答案在
+   * 会话里堆成范例，被模型反复照抄。 */
+  if (n >= 2 && msgs[n - 2].content && msgs[n - 1].content &&
+      strcmp(msgs[n - 2].role ? msgs[n - 2].role : "user", "user") == 0 &&
+      strcmp(msgs[n - 2].content, user) == 0 && strcmp(msgs[n - 1].content, assistant) == 0) {
+    neo_session_free(msgs, n);
+    return 0;
+  }
   grown = realloc(msgs, (size_t)(n + 2) * sizeof(llm_message_t));
   if (!grown) {
     neo_session_free(msgs, n);
