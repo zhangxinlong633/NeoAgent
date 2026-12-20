@@ -258,6 +258,26 @@ static void dag_step_kind(const dag_step_t *st, char *buf, size_t buf_sz) {
   }
 }
 
+/* 给结构化事件提供不含空格和展示文案的稳定类型；tool 只在 tool 步骤填写。 */
+static const char *dag_step_type_name(const dag_step_t *st) {
+  if (!st) return "unknown";
+  switch (st->type) {
+    case DAG_STEP_TOOL: return "tool";
+    case DAG_STEP_LLM: return "llm";
+    case DAG_STEP_LOOP: return "loop";
+    case DAG_STEP_ROUTE: return "route";
+    default: return "unknown";
+  }
+}
+
+static void dag_emit_step_event(const char *name, const char *dag, const dag_step_t *st,
+                                int ok, long ms) {
+  const char *type = dag_step_type_name(st);
+  const char *tool = st && st->type == DAG_STEP_TOOL && st->tool ? st->tool : "";
+  neo_events_emit_step(name, dag ? dag : "?", st && st->id ? st->id : "?",
+                       type, tool, ok, ms);
+}
+
 static void dag_map_free(dag_out_map_t *m, int n) {
   int i;
   for (i = 0; i < n; i++) {
@@ -937,6 +957,7 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
     if (skip[idx]) {
       char kind[96];
       dag_step_kind(st, kind, sizeof(kind));
+      dag_emit_step_event("dag_step_skip", wf->name, st, 1, 0);
       if (verbose)
         fprintf(stderr, "neo: step end   dag=%s id=%s %s status=skip\n", wf->name,
                 st->id ? st->id : "?", kind);
@@ -949,6 +970,7 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
       if (verbose)
         fprintf(stderr, "neo: step end   dag=%s id=%s status=resume\n", wf->name,
                 st->id ? st->id : "?");
+      dag_emit_step_event("dag_step_skip", wf->name, st, 1, 0);
       continue;
     }
 
@@ -957,8 +979,10 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
       const char *texts[DAG_MAX_STEPS];
       char *expanded;
       char kind[96];
+      long t0 = neo_events_now_ms();
       int hit = 0;
       int sel = -1;
+      dag_emit_step_event("dag_step_start", wf->name, st, 1, 0);
       for (i = 0; i < map_n; i++) {
         ids[i] = map[i].id;
         texts[i] = map[i].text;
@@ -966,6 +990,7 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
       expanded = dag_expand_template(st->route_on, prev, ids, texts, map_n);
       if (!expanded) {
         fprintf(stderr, "neo: DAG:%s step:%s: route on expand failed\n", wf->name, st->id);
+        dag_emit_step_event("dag_step_end", wf->name, st, 0, neo_events_now_ms() - t0);
         dag_map_free(map, map_n);
         free(prev);
         return -1;
@@ -1004,6 +1029,7 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
       free(expanded);
       dag_ckpt_save(conf, wf->name, map, map_n);
       dag_say(st, "完成");
+      dag_emit_step_event("dag_step_end", wf->name, st, 1, neo_events_now_ms() - t0);
       continue;
     }
 
@@ -1018,8 +1044,13 @@ static int dag_run_graph(const agent_config_t *conf, const char *root_real, cons
       neo_run_record_set_step(st->id);
       dag_say(st, "完成");
       t0 = neo_events_now_ms();
+      dag_emit_step_event("dag_step_start", wf->name, st, 1, 0);
       step_rc = dag_run_step(conf, root_real, wf->name, wf, st, map, &map_n, &prev);
-      neo_events_emit("dag_step", step_rc == 0, neo_events_now_ms() - t0, detail);
+      {
+        long elapsed = neo_events_now_ms() - t0;
+        neo_events_emit("dag_step", step_rc == 0, elapsed, detail);
+        dag_emit_step_event("dag_step_end", wf->name, st, step_rc == 0, elapsed);
+      }
       if (step_rc != 0) {
         fprintf(stderr, "    失败\n");
         fprintf(stderr, "neo: step end   dag=%s id=%s %s status=fail\n", wf->name,
@@ -1201,8 +1232,13 @@ int dag_run(const agent_config_t *conf, const char *dag_name, char **out_text,
       neo_run_record_set_step(wf->steps[i].id);
       dag_say(&wf->steps[i], "完成");
       t0 = neo_events_now_ms();
+      dag_emit_step_event("dag_step_start", wf->name, &wf->steps[i], 1, 0);
       step_rc = dag_run_step(conf, root_real, wf->name, wf, &wf->steps[i], map, &map_n, &prev);
-      neo_events_emit("dag_step", step_rc == 0, neo_events_now_ms() - t0, detail);
+      {
+        long elapsed = neo_events_now_ms() - t0;
+        neo_events_emit("dag_step", step_rc == 0, elapsed, detail);
+        dag_emit_step_event("dag_step_end", wf->name, &wf->steps[i], step_rc == 0, elapsed);
+      }
       if (step_rc != 0) {
         fprintf(stderr, "    失败\n");
         fprintf(stderr, "neo: step end   dag=%s id=%s %s status=fail\n", wf->name,
@@ -1243,8 +1279,13 @@ int dag_run(const agent_config_t *conf, const char *dag_name, char **out_text,
       neo_run_record_set_step(wf->steps[i].id);
       dag_say(&wf->steps[i], "完成");
       t0 = neo_events_now_ms();
+      dag_emit_step_event("dag_step_start", wf->name, &wf->steps[i], 1, 0);
       step_rc = dag_run_step(conf, root_real, wf->name, wf, &wf->steps[i], map, &map_n, &prev);
-      neo_events_emit("dag_step", step_rc == 0, neo_events_now_ms() - t0, detail);
+      {
+        long elapsed = neo_events_now_ms() - t0;
+        neo_events_emit("dag_step", step_rc == 0, elapsed, detail);
+        dag_emit_step_event("dag_step_end", wf->name, &wf->steps[i], step_rc == 0, elapsed);
+      }
       if (step_rc != 0) {
         fprintf(stderr, "    失败\n");
         fprintf(stderr, "neo: step end   dag=%s id=%s %s status=fail\n", wf->name,

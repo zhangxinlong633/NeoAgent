@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Neo</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/></symbol>
+    <symbol id="i-message" viewBox="0 0 24 24"><path d="M20 15a4 4 0 0 1-4 4H8l-5 3 1.5-4.5A7 7 0 0 1 4 15V8a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 1.5 5.2L19 10l-5.5 1.8L12 17l-1.5-5.2L5 10l5.5-1.8z"/><path d="m19 16 .6 2.4L22 19l-2.4.6L19 22l-.6-2.4L16 19l2.4-.6z"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m5 0h5"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10m0-5c0-4 4-2 6-3 2-.7 3-1 4-1"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3 7.8 7.5 9.5 4.5-1.7 7.5-5 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-9 9m7 2v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4"/></symbol>
+    <symbol id="i-command" viewBox="0 0 24 24"><path d="M9 6V5a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v14a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L14 3a3.5 3.5 0 0 1 5 5l-9.5 9.5a2 2 0 0 1-3-3L15 6"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M18.5 12a7 7 0 0 0-12-4L4 12m16 0-2.5 4a7 7 0 0 1-12-4"/></symbol>
+    <symbol id="i-neo-mark" viewBox="0 0 24 24">
+      <path d="M12 2.2 20.5 7v10L12 21.8 3.5 17V7z" fill="currentColor" fill-opacity=".055" stroke-opacity=".66" stroke-width="1.15"/>
+      <path d="M7.4 16.4V7.7l9.2 8.7V7.6" stroke-width="2.05"/>
+      <path d="M3.5 12h3.9M16.6 12h3.9" stroke-opacity=".72" stroke-width="1.05"/>
+      <circle cx="7.4" cy="7.6" r="1.05" fill="currentColor" stroke="none"/>
+      <circle cx="16.6" cy="16.4" r="1.05" fill="currentColor" stroke="none"/>
+    </symbol>
+  </svg>
+
+  <div class="app-shell" id="app-shell">
+    <aside class="sidebar" aria-label="会话侧栏">
+      <div class="brand drag-region">
+        <div class="brand-mark" aria-hidden="true"><svg class="icon neo-logo"><use href="#i-neo-mark"></use></svg></div>
+        <div class="brand-name">Neo</div>
+        <div class="brand-edition">DESKTOP</div>
+      </div>
+
+      <div class="sidebar-view-switch no-drag" role="tablist" aria-label="工作台视图">
+        <button class="sidebar-view-tab active" id="view-chat" type="button" role="tab" aria-selected="true">
+          <svg class="icon"><use href="#i-message"></use></svg><span>会话</span>
+        </button>
+        <button class="sidebar-view-tab" id="view-entities" type="button" role="tab" aria-selected="false">
+          <svg class="icon"><use href="#i-neo-mark"></use></svg><span>Agent 实体</span><b id="entity-sidebar-count" hidden>0</b>
+        </button>
+      </div>
+
+      <div class="sidebar-actions no-drag">
+        <button class="new-thread-button" id="new-thread" type="button">
+          <svg class="icon"><use href="#i-plus"></use></svg>
+          <span id="new-action-label">新会话</span>
+          <kbd id="new-shortcut">⌘N</kbd>
+        </button>
+        <label class="search-field">
+          <svg class="icon"><use href="#i-search"></use></svg>
+          <input id="session-search" type="search" placeholder="搜索会话" autocomplete="off" spellcheck="false">
+          <kbd id="search-shortcut">⌘K</kbd>
+        </label>
+      </div>
+
+      <div class="session-heading">
+        <span id="session-heading-label">最近会话</span>
+        <span class="session-count" id="session-count">0</span>
+      </div>
+      <nav class="session-list" id="session-list" aria-label="最近会话"></nav>
+      <div class="session-empty" id="session-empty" hidden>还没有会话记录</div>
+
+      <div class="sidebar-footer no-drag">
+        <button class="workspace-button" id="workspace-button" type="button" aria-haspopup="menu" aria-expanded="false">
+          <span class="workspace-avatar"><svg class="icon"><use href="#i-folder"></use></svg></span>
+          <span class="workspace-copy">
+            <strong id="sidebar-workspace-name">工作区</strong>
+            <small id="sidebar-branch">正在读取…</small>
+          </span>
+          <svg class="icon chevron"><use href="#i-chevron"></use></svg>
+        </button>
+        <div class="workspace-menu" id="workspace-menu" role="menu" hidden></div>
+      </div>
+    </aside>
+
+    <main class="main-stage">
+      <header class="topbar drag-region">
+        <div class="thread-identity no-drag">
+          <span class="thread-status-dot" id="thread-status-dot"></span>
+          <div>
+            <strong id="thread-title">新会话</strong>
+            <span id="thread-subtitle">本地工作区</span>
+          </div>
+        </div>
+        <div class="topbar-actions no-drag">
+          <div class="engine-pill" id="engine-pill" title="Neo 本机运行状态">
+            <span class="engine-dot"></span>
+            <span id="engine-label">连接中</span>
+          </div>
+          <button class="icon-button" id="command-button" type="button" aria-label="打开命令面板" title="命令面板 ⌘⇧P">
+            <svg class="icon"><use href="#i-command"></use></svg>
+          </button>
+          <button class="icon-button topbar-changes" id="changes-toggle" type="button" aria-label="查看工作区改动" title="工作区改动">
+            <svg class="icon"><use href="#i-branch"></use></svg>
+            <span class="topbar-badge" id="changes-count" hidden>0</span>
+          </button>
+          <button class="icon-button" id="context-toggle" type="button" aria-label="查看运行上下文" title="运行上下文">
+            <svg class="icon"><use href="#i-panel"></use></svg>
+          </button>
+        </div>
+      </header>
+
+      <section class="conversation" id="conversation" aria-live="polite">
+        <div class="conversation-inner" id="conversation-inner"></div>
+      </section>
+
+      <section class="entity-stage" id="entity-stage" hidden aria-live="polite">
+        <div class="entity-stage-inner" id="entity-stage-inner"></div>
+      </section>
+
+      <section class="composer-region">
+        <div class="composer-inner">
+          <div class="mode-note" id="mode-note" hidden></div>
+          <div class="composer-stack">
+            <div class="composer-popover" id="composer-popover" role="listbox" hidden></div>
+            <div class="attachment-row" id="attachment-row" hidden></div>
+            <div class="composer" id="composer">
+              <textarea id="message-input" rows="1" maxlength="100000" placeholder="描述你想完成的任务…" aria-label="输入任务"></textarea>
+              <div class="composer-toolbar">
+                <div class="mode-control" id="mode-control">
+                  <button class="mode-button" id="mode-button" type="button" aria-haspopup="menu" aria-expanded="false">
+                    <svg class="icon"><use id="mode-icon-use" href="#i-message"></use></svg>
+                    <span id="mode-label">对话</span>
+                    <svg class="icon chevron"><use href="#i-chevron"></use></svg>
+                  </button>
+                  <div class="mode-menu" id="mode-menu" role="menu" hidden></div>
+                </div>
+                <button class="composer-tool-button" id="attach-button" type="button" aria-label="添加文件上下文" title="添加文件上下文（@ 引用文件）">
+                  <svg class="icon"><use href="#i-paperclip"></use></svg>
+                </button>
+                <div class="composer-spacer"></div>
+                <span class="send-hint" id="send-hint">Enter 发送</span>
+                <button class="send-button" id="send-button" type="button" aria-label="发送" disabled>
+                  <svg class="icon send-icon"><use href="#i-arrow-up"></use></svg>
+                  <svg class="icon stop-icon"><use href="#i-stop"></use></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="composer-footnote">
+            <span id="composer-footnote-copy"><strong>Neo</strong> 本机执行 · <kbd>@</kbd> 文件 · <kbd>/</kbd> 快捷命令</span>
+            <button id="context-footnote-button" type="button">查看上下文</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="context-drawer" id="context-drawer" aria-label="运行上下文" aria-hidden="true">
+      <div class="drawer-header drag-region">
+        <div>
+          <span class="eyebrow" id="drawer-eyebrow">CONTEXT</span>
+          <h2 id="drawer-title">运行上下文</h2>
+        </div>
+        <button class="icon-button no-drag" id="context-close" type="button" aria-label="关闭上下文">
+          <svg class="icon"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+      <div class="drawer-tabs" role="tablist" aria-label="检查面板">
+        <button class="drawer-tab active" id="tab-context" type="button" role="tab" aria-selected="true">
+          <svg class="icon"><use href="#i-panel"></use></svg><span>上下文</span>
+        </button>
+        <button class="drawer-tab" id="tab-changes" type="button" role="tab" aria-selected="false">
+          <svg class="icon"><use href="#i-branch"></use></svg><span>工作区改动</span><b id="drawer-changes-count" hidden>0</b>
+        </button>
+      </div>
+      <div class="drawer-content">
+        <div id="context-pane">
+        <section class="context-section">
+          <h3>当前会话</h3>
+          <div class="context-card session-card">
+            <div class="context-card-icon"><svg class="icon"><use href="#i-message"></use></svg></div>
+            <div>
+              <strong id="context-session-title">新会话</strong>
+              <span id="context-session-id">发送首条消息后创建</span>
+            </div>
+          </div>
+        </section>
+        <section class="context-section">
+          <h3>模型引擎</h3>
+          <dl class="detail-list">
+            <div><dt>模型</dt><dd id="context-model">—</dd></div>
+            <div><dt>提供方</dt><dd id="context-provider">—</dd></div>
+            <div><dt>运行位置</dt><dd>本机 Neo CLI</dd></div>
+            <div><dt>状态</dt><dd id="context-engine-status">正在检查</dd></div>
+          </dl>
+        </section>
+        <section class="context-section">
+          <h3>工作区</h3>
+          <button class="path-row" id="context-workspace-copy" type="button" title="复制工作区路径">
+            <span id="context-workspace-path">—</span>
+            <svg class="icon"><use href="#i-copy"></use></svg>
+          </button>
+          <dl class="detail-list compact">
+            <div><dt>分支</dt><dd id="context-branch">—</dd></div>
+            <div><dt>会话目录</dt><dd>.neo/sessions</dd></div>
+            <div><dt>配置</dt><dd id="context-config-name">—</dd></div>
+          </dl>
+        </section>
+        <section class="context-section">
+          <h3>执行边界</h3>
+          <div class="boundary-list">
+            <div><span class="boundary-icon"><svg class="icon"><use href="#i-shield"></use></svg></span><p><strong>Policy</strong><small>Shell、网络、路径和轮次限制由 Neo 执行。</small></p></div>
+            <div><span class="boundary-icon"><svg class="icon"><use href="#i-command"></use></svg></span><p><strong>Capability Matrix</strong><small>工具与 MCP 只来自当前 Neo 配置。</small></p></div>
+            <div><span class="boundary-icon"><svg class="icon"><use href="#i-map"></use></svg></span><p><strong>DAG</strong><small>规划与执行结果交给 Neo 本体调度。</small></p></div>
+          </div>
+        </section>
+        </div>
+        <div class="changes-pane" id="changes-pane" hidden>
+          <div class="changes-heading">
+            <div><strong id="changes-summary">工作区改动</strong><span id="changes-branch">正在读取…</span></div>
+            <button class="icon-button" id="changes-refresh" type="button" aria-label="刷新改动" title="刷新">
+              <svg class="icon"><use href="#i-refresh"></use></svg>
+            </button>
+          </div>
+          <div id="changes-body"></div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="scrim" id="scrim" hidden></div>
+  </div>
+
+  <div class="palette-layer" id="palette-layer" hidden>
+    <div class="palette-backdrop" id="palette-backdrop"></div>
+    <div class="palette" role="dialog" aria-modal="true" aria-label="快速选择">
+      <div class="palette-input-row">
+        <svg class="icon"><use id="palette-icon-use" href="#i-command"></use></svg>
+        <input id="palette-input" type="text" autocomplete="off" spellcheck="false" aria-label="搜索命令或文件">
+        <kbd>ESC</kbd>
+      </div>
+      <div class="palette-list" id="palette-list" role="listbox"></div>
+      <div class="palette-footer"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 确认</span></div>
+    </div>
+  </div>
+
+  <div class="modal-layer" id="delete-modal" hidden>
+    <div class="modal-backdrop" data-modal-close></div>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="delete-title">
+      <div class="modal-icon"><svg class="icon"><use href="#i-trash"></use></svg></div>
+      <h2 id="delete-title">删除这个会话？</h2>
+      <p id="delete-description">会话文件将从当前工作区移除，此操作无法撤销。</p>
+      <div class="modal-actions">
+        <button class="button secondary" id="delete-cancel" type="button">取消</button>
+        <button class="button danger" id="delete-confirm" type="button">删除会话</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+  <script src="renderer.js"></script>
+</body>
+</html>

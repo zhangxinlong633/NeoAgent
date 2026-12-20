@@ -78,6 +78,25 @@ export NEO_HOME="$HOME/.local/share/neo"
 
 开箱能力包与 DAG 包说明见 [`examples.md`](examples.md)「开箱组合」。
 
+### 2.4 桌面应用
+
+```bash
+make
+make gui
+```
+
+`make gui` 打开本机 Electron 窗口；首次执行会按 `desktop/package-lock.json` 安装桌面依赖。窗口左侧读取当前工作区的 `.neo/sessions/`，可新建、搜索、切换和删除会话；底部支持三种模式：
+
+1. **对话** — 调用 `neo -j -S <session>`，继续完整的工具循环并写回 CLI 会话；
+2. **规划** — 调用 `neo plan`，只生成并校验 DAG；
+3. **执行** — 调用 `neo run`，优先运行同名 DAG，否则规划后执行。
+
+工作区可通过左下角切换。子进程以该目录为当前目录，Configuration 默认仍取本仓库的 `config/config.json5`；桌面层不读取 API Key，也不另行维护能力表。规划与执行结果不写入聊天会话。桌面端约定、环境变量和测试命令见 [`../desktop/README.md`](../desktop/README.md)。
+
+输入框支持 `@` 搜索并引用工作区文件，回形针可选择原生附件；`/` 可调用 `/plan`、`/run`、`/new`、`/files`、`/changes` 等快捷命令。`CmdOrCtrl+Shift+P` 打开命令面板，`CmdOrCtrl+P` 快速打开文件，`CmdOrCtrl+Shift+G` 在当前窗口右侧查看 Git 改动与 unified diff。文件搜索与附件都限制在当前工作区内，Git 面板只做只读查询。
+
+桌面端还提供 **Agent 实体** 工作台。输入一个目标后，Neo 会把它物化为一个持久实体和一次 DAG run；右侧实时画布根据 `NEO_EVENTS` 显示规划、节点排队/执行/完成/失败、能力调用、耗时和审批，结果保存在当前工作区的 `.neo/entities/`。实体可暂停、继续、停止、批准或拒绝操作，关闭窗口后还能恢复事件与结果。当前动态能力限于执行 planner 已物化的主 DAG，执行中途自动追加子图尚未实现。
+
 ---
 
 ## 3. 命令行总览
@@ -329,6 +348,8 @@ Blender：**优先** headless 套餐（`./neo dag run blender_cup` 等，见 `ca
 
 节点类型概要：`tool` / `llm`（步骤字段 `"tools": "on"|"off"`）/ `loop` / `route`。
 
+Planner 会先建立当前工作区的只读路径快照，再生成“满足验收条件的最小 DAG”。`--steps` 是预算上限而不是必须凑满的步数；可直接回答的问题通常只规划 1 个 LLM 节点。现编计划必须包含 `plan.objective`、`constraints`、`assumptions`、`acceptance` 与 `budget.max_steps`。无效 JSON、缺契约、预算超限、catalog 固定输入不匹配或 DAG materialize 失败会携带具体错误自动请求修复，最多修复 2 次。执行期拓扑目前仍冻结。
+
 可选收紧规划（默认仍允许现编 `dags`）：
 
 ```json5
@@ -380,6 +401,7 @@ system prompt 大致顺序：开场 → UTC 时间 →（可选 cwd）→ Soul �
 4. **zsh：`no matches found`** — 问句含 `?` 时请加引号：`./neo "……？"`
 5. **想看完整 system** — `./neo -d "…"`（stderr）
 6. **JSON5 / 旧 YAML** — [`migrate-json.md`](migrate-json.md)
+7. **模型调用失败** — `-j` 的 `error` 会返回 `llm_auth`、`llm_model_not_found`、`llm_rate_limited`、`llm_context_limit`、`llm_upstream`、`llm_transport` 等分类，以及 `http_status`、`retryable`、`attempts`、`hint`、`request_id`。网络错误、408/409、429 与 5xx 最多尝试 3 次并使用指数退避；401/403/404 不重试。桌面聊天失败时可用“放回输入框”恢复原任务，脱敏摘要记录在 `.neo/logs/desktop-llm-errors.jsonl`。
 
 更多现象表：[`examples.md`](examples.md) 末节。
 

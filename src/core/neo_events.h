@@ -16,6 +16,13 @@ int neo_events_enabled(void);
  */
 void neo_events_emit(const char *name, int ok, long ms, const char *detail);
 
+/*
+ * DAG 节点事件：在通用事件字段之外附带 dag/step/step_type/tool。
+ * phase 由调用方给出（dag_step_start / dag_step_end），供实体运行时不解析自由文本。
+ */
+void neo_events_emit_step(const char *name, const char *dag, const char *step,
+                          const char *step_type, const char *tool, int ok, long ms);
+
 /* 粗粒度毫秒时钟，供调用方算耗时（未开启事件时也可调用）。 */
 long neo_events_now_ms(void);
 

@@ -1,0 +1,14 @@
+{
+  "name": "neo-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Neo Agent 的本机桌面客户端",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2"
+  }
+}

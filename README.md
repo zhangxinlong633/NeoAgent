@@ -40,6 +40,8 @@ The spine is still **DAG ∥ Capability Matrix ∥ Policy**. The tensor is how c
 16. JSON5 config — top-level `capability_matrix`
 17. Session roles — `--role NAME` with config `roles`; shared `-S` history; assistant saved as `[NAME] …`
 18. Machine output — `-j` / `--json` OpenAI `chat.completion` JSON; `-o FILE` writes reply/JSON (or plan DAG)
+19. Local desktop app — Electron window, session sidebar, workspace switching, `@` file context, command palette, Git changes, chat / plan / run modes
+20. Materialized agents and live DAG — persistent entity runs with real node, capability, approval, pause/resume, and result events
 
 ---
 
@@ -60,6 +62,8 @@ cp config/config.json5.example config/config.json5
 
 ```bash
 ./neo "In three sentences, what is Neo Agent good for?"
+# In another terminal, build the runtime and open the desktop app
+make gui
 ./neo --no-render "Same, raw Markdown / plain text"
 ./neo "follow-up on the default session"
 ./neo -N "start fresh (archives default → YYYYMMDD-HHMMSS)"
@@ -94,6 +98,8 @@ Common entry points:
 7. Memory — `./neo memory store|recall "…"`
 8. Profile — `./neo -p demo …`
 9. Shell — `./neo shell`, or `./neo` with no args on a terminal
+
+Run `make gui` from the repository root to open the local desktop client. It calls the same `neo` runtime: Chat uses named `-S` sessions, while Plan and Run invoke `neo plan` and `neo run`. The selected workspace controls the child process directory and `.neo/sessions/`; API keys stay in the local runtime configuration. See [`desktop/README.md`](desktop/README.md).
 
 The shell prompt is the shortened working directory plus `neo%`. Builtins (`help`, `ls`, `cd`, `cat`, `cal`, …) run before the model. Other lines are work for Neo. History is kept in `.neo/shell_history`. Tab completes commands and paths. Empty-line Ctrl-D exits. Replies render Markdown and omit the `结果` / `总结` labels and the `neo>` marker.
 

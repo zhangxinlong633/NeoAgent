@@ -9,7 +9,7 @@ int main(void) {
   char path[] = "/tmp/neo-events-ut-XXXXXX";
   int fd;
   FILE *f;
-  char buf[512];
+  char buf[2048];
   size_t n;
 
   unsetenv("NEO_EVENTS");
@@ -37,6 +37,7 @@ int main(void) {
   neo_events_emit("dag_step", 1, 42, "demo:step");
   neo_events_emit("tool_call", 1, 0, "count_run");
   neo_events_emit("error", 0, 0, "boom \"x\"");
+  neo_events_emit_step("dag_step_start", "demo_dag", "inspect", "tool", "read_file", 1, 0);
 
   f = fopen(path, "r");
   if (!f) {
@@ -54,6 +55,14 @@ int main(void) {
   if (!strstr(buf, "\"name\":\"dag_step\"") || !strstr(buf, "\"ms\":42") ||
       !strstr(buf, "demo:step") || !strstr(buf, "tool_call") || !strstr(buf, "error")) {
     fprintf(stderr, "bad events payload:\n%s\n", buf);
+    return 1;
+  }
+  if (!strstr(buf, "\"name\":\"dag_step_start\"") ||
+      !strstr(buf, "\"dag\":\"demo_dag\"") ||
+      !strstr(buf, "\"step\":\"inspect\"") ||
+      !strstr(buf, "\"step_type\":\"tool\"") ||
+      !strstr(buf, "\"tool\":\"read_file\"")) {
+    fprintf(stderr, "missing DAG step event fields:\n%s\n", buf);
     return 1;
   }
   if (!strstr(buf, "\\\"") && strstr(buf, "boom")) {

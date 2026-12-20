@@ -121,6 +121,47 @@ void neo_events_emit(const char *name, int ok, long ms, const char *detail) {
   fputs(line, stderr);
 }
 
+/* DAG 节点事件保持与普通事件相同的 JSONL 形状，并增加可稳定消费的节点字段。 */
+void neo_events_emit_step(const char *name, const char *dag, const char *step,
+                          const char *step_type, const char *tool, int ok, long ms) {
+  char line[1280];
+  char esc_dag[192], esc_step[192], esc_type[96], esc_tool[192];
+  size_t u = 0;
+  const char *path;
+  FILE *f;
+  time_t ts;
+
+  if (!neo_events_enabled()) return;
+  if (!name || !name[0]) name = "dag_step_event";
+  if (ms < 0) ms = 0;
+  ensure_run_id();
+  esc_dag[0] = esc_step[0] = esc_type[0] = esc_tool[0] = '\0';
+  json_escape_append(esc_dag, sizeof(esc_dag), &u, dag);
+  u = 0;
+  json_escape_append(esc_step, sizeof(esc_step), &u, step);
+  u = 0;
+  json_escape_append(esc_type, sizeof(esc_type), &u, step_type);
+  u = 0;
+  json_escape_append(esc_tool, sizeof(esc_tool), &u, tool);
+  ts = time(NULL);
+  snprintf(line, sizeof(line),
+           "{\"v\":1,\"ts\":%ld,\"run_id\":\"%s\",\"name\":\"%s\",\"ok\":%d,\"ms\":%ld,"
+           "\"detail\":\"%s:%s\",\"dag\":\"%s\",\"step\":\"%s\",\"step_type\":\"%s\",\"tool\":\"%s\"}\n",
+           (long)ts, g_run_id, name, ok ? 1 : 0, ms, esc_dag, esc_step,
+           esc_dag, esc_step, esc_type, esc_tool);
+  path = getenv("NEO_EVENTS_PATH");
+  if (path && path[0]) {
+    f = fopen(path, "a");
+    if (f) {
+      fputs(line, f);
+      fclose(f);
+      return;
+    }
+  }
+  fputs(line, stderr);
+  fflush(stderr);
+}
+
 /* 运行记录：配置打开才写，一次 dag_run 一个文件。与 NEO_EVENTS 互不开关。 */
 static FILE *g_record_fp;
 static char g_record_dag[96];
