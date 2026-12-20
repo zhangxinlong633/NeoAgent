@@ -11,6 +11,7 @@
 5. [`tool.md`](tool.md) / [`dag.md`](dag.md) / [`claw.md`](claw.md) — 子系统细则
 6. [`applications.md`](applications.md) / [`architecture.md`](architecture.md) — 场景与目标架构
 7. [`evaluations/`](evaluations/) — 阶段性系统评价（按日期归档，定期新增）
+8. [`benchmarks.md`](benchmarks.md) — 公开 Agent 基准适配、首批范围、指标与复现规则
 
 ## 主要文档
 
@@ -24,6 +25,7 @@
 8. `migrate-json.md` — YAML → JSON5 迁移
 9. `neo-architecture-*.svg` / `.png` / `.webp` — 运行时图：shell、DAG、能力张量、矩阵、Policy、Memory
 10. `shell-help.png` / `shell-ls.png` / `shell-builtins.png` / `shell-reply.png` — `neo shell` 样例截图（见 `manual.md` §4.5）
+11. `benchmarks.md` — BFCL、τ²-bench、SWE-bench、GAIA 等公开基准的接入说明
 
 ## 子目录
 

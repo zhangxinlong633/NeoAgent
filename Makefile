@@ -14,6 +14,7 @@ INSTALL ?= install
 INCLUDES = -Isrc/core -Isrc/llm -Isrc/capability -Isrc/dag -Isrc/memory -Isrc/vendor
 CFLAGS  = -O2 -Wall -Wextra $(INCLUDES)
 LDFLAGS = -lm
+BENCH_PYTHON ?= $(shell command -v python3.14 2>/dev/null || command -v python3)
 
 SRC = \
 	src/cli/main.c \
@@ -209,9 +210,25 @@ test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TE
 	./$(TEST_NEO_SESSION)
 	./$(TEST_CONFIG_ROLES)
 	./tests/cli_capability_matrix.sh
+	python3 tests/test_plan_repair.py
 
 test-cli: neo
 	./tests/cli_capability_matrix.sh
+
+# 桌面端只通过本机 neo CLI 执行任务；首次运行会按锁文件安装 Electron。
+gui: neo
+	@test -x desktop/node_modules/.bin/electron || npm --prefix desktop install
+	npm --prefix desktop start
+
+test-gui:
+	npm --prefix desktop test
+
+# Live planning quality checks call the configured model but never execute a DAG.
+test-plan-live: neo
+	python3 tests/test_plan_live.py
+
+test-bench-bfcl: neo
+	$(BENCH_PYTHON) tests/test_bench_bfcl.py
 
 test-prompts-unit:
 	cd tests/prompts/runner && python3 test_score.py && python3 test_judge.py
@@ -222,7 +239,7 @@ test-prompts-dry:
 test-prompts: test-prompts-unit
 	python3 tests/prompts/runner/run.py --corpus tests/prompts/corpus --limit 50 --out tests/prompts/reports
 
-.PHONY: clean test test-cli test-prompts test-prompts-unit test-prompts-dry install uninstall
+.PHONY: clean test test-cli test-gui test-plan-live test-bench-bfcl gui test-prompts test-prompts-unit test-prompts-dry install uninstall
 
 # 安装：二进制进 $(BINDIR)，资产进 $(NEO_SHARE)。
 # 装好后 export NEO_HOME=$(NEO_SHARE) 即可在任意项目目录里跑：
