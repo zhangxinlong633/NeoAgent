@@ -18,6 +18,7 @@
 | 基础层：本机轻处理 / 成本可控 | `local/` | 是 |
 | 基础层：工程化工具调用（仓库探针） | `git/` | 是 |
 | 基础层：Unix 工具集（百余定义 + 白名单） | `unix/` | 是（仅 `enabled.json5` 名单） |
+| 基础层：敏捷项目材料 | `project/` | 是 |
 | 行业层：工业 / 边缘执行器 | `industry/` | 否（预留） |
 | 未来层：能力分发标准 | 非本仓库交付 | — |
 
@@ -28,6 +29,7 @@
 | `local/` | 本机系统探针（时间、主机、cwd） |
 | `git/` | Git 短查（status / log） |
 | `unix/` | Unix 常用工具定义全集 + `enabled.json5` 装载白名单 + `CATALOG.md` |
+| `project/` | `project_list` / `project_read` / `project_write`：客户仓库内多项目研发文本读写 |
 | `industry/` | 行业执行器预留；**不**列入 `load` |
 | `extensions/` | 可选扩展能力（CSV 预览、文本对比）。默认不在 `manifest.load` 中 |
 | `proposed/` | `propose_capability` 与 `universal_consult` 的草稿。脚本已在 `scripts/tools/` 下时，本进程可立刻调用；否则下次启动前要移入已加载目录 |

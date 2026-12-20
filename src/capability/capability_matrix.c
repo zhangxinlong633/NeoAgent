@@ -435,6 +435,7 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
     const tool_command_t *cmd = &conf->tools.commands[i];
     const char *desc;
     const char *params;
+    cap_effect_t effect = CAP_EFFECT_EXEC;
     if (!cmd->name || !cmd->name[0]) continue;
     if (capability_matrix_find(m, cmd->name)) {
       fprintf(stderr, "neo: capability matrix: skip duplicate name '%s'\n", cmd->name);
@@ -442,7 +443,11 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
     }
     desc = (cmd->description && cmd->description[0]) ? cmd->description : cmd->name;
     params = (cmd->parameters_json && cmd->parameters_json[0]) ? cmd->parameters_json : DEFAULT_PARAMS;
-    if (add_row(m, cmd->name, CAP_SRC_COMMAND, desc, params, CAP_EFFECT_EXEC, CAP_BUILTIN_NONE, cmd,
+    if (strcmp(cmd->name, "project_list") == 0 || strcmp(cmd->name, "project_read") == 0)
+      effect = CAP_EFFECT_READ;
+    else if (strcmp(cmd->name, "project_write") == 0)
+      effect = CAP_EFFECT_WRITE;
+    if (add_row(m, cmd->name, CAP_SRC_COMMAND, desc, params, effect, CAP_BUILTIN_NONE, cmd,
                 NULL, NULL, NULL, NULL) != 0)
       return -1;
   }

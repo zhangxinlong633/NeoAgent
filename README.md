@@ -42,6 +42,7 @@ The spine is still **DAG ∥ Capability Matrix ∥ Policy**. The tensor is how c
 18. Machine output — `-j` / `--json` OpenAI `chat.completion` JSON; `-o FILE` writes reply/JSON (or plan DAG)
 19. Local desktop app — Electron window, session sidebar, workspace switching, `@` file context, command palette, Git changes, chat / plan / run modes
 20. Materialized agents and live DAG — persistent entity runs with real node, capability, approval, pause/resume, and result events
+21. Agile project materials — `project_list/read/write` capabilities for requirements, design, backlog, implementation, and testing text
 
 ---
 

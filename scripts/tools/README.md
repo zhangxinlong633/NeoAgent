@@ -23,5 +23,6 @@
 | `apply_diff.py` | 应用 unified diff（供 `apply_diff`） |
 | `todo_store.py` | 读写 `.neo/todos.json`（供 `todo_read` / `todo_write`） |
 | `git_blame.py` | 查看文件 blame（供 `git_blame`） |
+| `project_store.py` | 按项目读写需求、设计、待办、实现、测试文本（供 `project_list` / `project_read` / `project_write`） |
 
 用于演示与本地试验；生产部署应改为受控可执行文件，并遵守路径沙箱与 Policy。

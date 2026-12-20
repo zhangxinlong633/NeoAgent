@@ -19,9 +19,14 @@
 #include <string.h>
 #include <time.h>
 #include <wchar.h>
+#include <limits.h>
 
 #define SYSTEM_MAX (256 * 1024)
+#ifdef LINE_MAX
+#undef LINE_MAX
+#endif
 #define LINE_MAX   (64 * 1024)
+#define SHELL_PAGE_SIZE 10
 
 #if defined(__linux__) || defined(__APPLE__)
 #define HAVE_UNIX_SOCKET 1
@@ -756,7 +761,7 @@ static int shell_unalias(const char *name, int col) {
 
 static int shell_is_builtin_name(const char *name) {
   static const char *names[] = {"help",    "?",      "ls",     "cd",      "pwd",     "date",
-                                "whoami",  "sys",    "commands", "dags",  "history", "clear",
+                                "whoami",  "sys",    "cap",      "commands", "dags",  "history", "clear",
                                 "exit",    "quit",   "echo",   "env",     "export",  "unset",
                                 "type",    "which",  "alias",  "unalias", "hostname","uptime",
                                 "id",      "pushd",  "popd",   "dirs",    "cat",     "head",
@@ -870,93 +875,657 @@ static void shell_print_dirs(int col) {
 }
 #endif
 
-static void shell_print_commands(const agent_config_t *conf, int col) {
-  static const struct {
-    const char *name;
-    const char *effect;
-  } base[] = {
-      {"read_file", "read"},   {"list_dir", "read"},     {"grep", "read"},
-      {"stat", "read"},        {"glob", "read"},         {"write_file", "write"},
-      {"mkdir", "write"},      {"append_file", "write"}, {"edit_file", "write"},
-      {"propose_capability", "write"}, {"memory_add", "write"},
-  };
-  int i;
-  if (col) fputs(D_BOLD D_CYAN, stderr);
-  fputs("name                  effect\n", stderr);
+static int shell_utf8_codepoint(const char *s, unsigned int *cp) {
+  const unsigned char *p = (const unsigned char *)s;
+  if (p[0] < 0x80) { *cp = p[0]; return 1; }
+  if ((p[0] & 0xe0) == 0xc0 && (p[1] & 0xc0) == 0x80) {
+    *cp = ((unsigned int)(p[0] & 0x1f) << 6) | (p[1] & 0x3f);
+    return 2;
+  }
+  if ((p[0] & 0xf0) == 0xe0 && (p[1] & 0xc0) == 0x80 && (p[2] & 0xc0) == 0x80) {
+    *cp = ((unsigned int)(p[0] & 0x0f) << 12) | ((unsigned int)(p[1] & 0x3f) << 6) |
+          (p[2] & 0x3f);
+    return 3;
+  }
+  if ((p[0] & 0xf8) == 0xf0 && (p[1] & 0xc0) == 0x80 && (p[2] & 0xc0) == 0x80 &&
+      (p[3] & 0xc0) == 0x80) {
+    *cp = ((unsigned int)(p[0] & 0x07) << 18) | ((unsigned int)(p[1] & 0x3f) << 12) |
+          ((unsigned int)(p[2] & 0x3f) << 6) | (p[3] & 0x3f);
+    return 4;
+  }
+  *cp = p[0];
+  return 1;
+}
+
+static int shell_codepoint_width(unsigned int cp) {
+  if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf) ||
+      (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe10 && cp <= 0xfe6f) || (cp >= 0xff00 && cp <= 0xff60) ||
+      (cp >= 0x1f300 && cp <= 0x1faff)) return 2;
+  if ((cp >= 0x0300 && cp <= 0x036f) || cp == 0x200d) return 0;
+  return 1;
+}
+
+static int shell_text_width(const char *text) {
+  int width = 0;
+  unsigned int cp;
+  int n;
+  if (!text) return 0;
+  while (*text) {
+    n = shell_utf8_codepoint(text, &cp);
+    width += shell_codepoint_width(cp);
+    text += n;
+  }
+  return width;
+}
+
+static void shell_brief_text(const char *src, char *dst, size_t cap, int max_width) {
+  size_t i = 0, n = 0;
+  int width = 0;
+  if (!dst || cap < 8) return;
+  if (!src) src = "";
+  while (src[i] && src[i] != '\n') {
+    unsigned int cp;
+    int need = shell_utf8_codepoint(src + i, &cp);
+    int cw = shell_codepoint_width(cp);
+    if (width + cw > max_width) break;
+    if (src[i + need] && src[i + need] != '\n' && width + cw + 1 > max_width) {
+      if (n + 4 >= cap) break;
+      memcpy(dst + n, "…", 3);
+      n += 3;
+      width++;
+      break;
+    }
+    if (n + (size_t)need + 4 >= cap) break;
+    memcpy(dst + n, src + i, (size_t)need);
+    n += (size_t)need;
+    width += cw;
+    i += need;
+  }
+  dst[n] = '\0';
+}
+
+static void shell_table_rule(const int *widths, int n) {
+  int i, j;
+  fputc('+', stderr);
+  for (i = 0; i < n; i++) {
+    for (j = 0; j < widths[i] + 2; j++) fputc('-', stderr);
+    fputc('+', stderr);
+  }
+  fputc('\n', stderr);
+}
+
+static void shell_table_cells(const char *const *cells, const int *widths, int n, int col, int header) {
+  int i, pad;
+  if (col) fputs(header ? D_BOLD D_CYAN : D_RESET, stderr);
+  for (i = 0; i < n; i++) {
+    fputs("| ", stderr);
+    fputs(cells[i] ? cells[i] : "", stderr);
+    pad = widths[i] - shell_text_width(cells[i] ? cells[i] : "");
+    while (pad-- > 0) fputc(' ', stderr);
+    fputc(' ', stderr);
+  }
+  fputs("|\n", stderr);
   if (col) fputs(D_RESET, stderr);
+}
+
+static void shell_table_cells_key(const char *const *cells, const int *widths, int n, int col,
+                                  const char *key_color) {
+  int i, pad;
+  for (i = 0; i < n; i++) {
+    fputs("| ", stderr);
+    if (col && i == 0 && key_color) fputs(key_color, stderr);
+    fputs(cells[i] ? cells[i] : "", stderr);
+    if (col && i == 0 && key_color) fputs(D_RESET, stderr);
+    pad = widths[i] - shell_text_width(cells[i] ? cells[i] : "");
+    while (pad-- > 0) fputc(' ', stderr);
+    fputc(' ', stderr);
+  }
+  fputs("|\n", stderr);
+}
+
+static void shell_table_title(const char *title, int col) {
+  if (col) fputs(D_BOLD D_CYAN, stderr);
+  fprintf(stderr, "\n%s\n", title);
+  if (col) fputs(D_RESET, stderr);
+}
+
+static const char *shell_cap_source(cap_source_t source) {
+  if (source == CAP_SRC_COMMAND) return "command";
+  if (source == CAP_SRC_MCP) return "mcp";
+  return "builtin";
+}
+
+static const char *shell_cap_effect(cap_effect_t effect) {
+  if (effect == CAP_EFFECT_READ) return "read";
+  if (effect == CAP_EFFECT_WRITE) return "write";
+  if (effect == CAP_EFFECT_NETWORK) return "network";
+  return "exec";
+}
+
+static int shell_contains_ci(const char *haystack, const char *needle) {
+  size_t n;
+  if (!haystack || !needle || !needle[0]) return 1;
+  n = strlen(needle);
+  for (; *haystack; haystack++) {
+    size_t i;
+    for (i = 0; i < n; i++) {
+      unsigned char a = (unsigned char)haystack[i];
+      unsigned char b = (unsigned char)needle[i];
+      if (!a) return 0;
+      if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
+      if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
+      if (a != b) break;
+    }
+    if (i == n) return 1;
+  }
+  return 0;
+}
+
+static int shell_cap_matches(const cap_row_t *row, const char *filter) {
+  if (!filter || !filter[0]) return 1;
+  return shell_contains_ci(row->name, filter) || shell_contains_ci(row->description, filter) ||
+         shell_contains_ci(shell_cap_source(row->source), filter) ||
+         shell_contains_ci(shell_cap_effect(row->effect), filter);
+}
+
+static void shell_parse_filter_page(const char *input, char *filter, size_t filter_sz, int *page) {
+  char copy[LINE_MAX];
+  char *end, *last, *number;
+  size_t n;
+  if (!filter || !filter_sz || !page) return;
+  filter[0] = '\0';
+  *page = 1;
+  if (!input) return;
+  snprintf(copy, sizeof(copy), "%s", input);
+  n = strlen(copy);
+  while (n > 0 && (copy[n - 1] == ' ' || copy[n - 1] == '\t')) copy[--n] = '\0';
+  if (!n) return;
+  number = strrchr(copy, ' ');
+  last = number ? number + 1 : copy;
+  {
+    char *p = last;
+    while (*p && *p >= '0' && *p <= '9') p++;
+    if (*p || p == last) {
+      snprintf(filter, filter_sz, "%s", copy);
+      return;
+    }
+  }
+  *page = atoi(last);
+  if (*page < 1) *page = 1;
+  if (!number) return;
+  *number = '\0';
+  while (number > copy && (number[-1] == ' ' || number[-1] == '\t')) number--;
+  *number = '\0';
+  end = copy + strlen(copy);
+  while (end > copy && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+  snprintf(filter, filter_sz, "%s", copy);
+}
+
+static void shell_print_commands(const agent_config_t *conf, int col, const char *filter, int page) {
+  capability_matrix_t matrix;
+  int i, matched = 0, seen = 0, shown = 0, pages, start;
+  static const int widths[] = {22, 8, 8, 34};
+  static const char *headers[] = {"能力", "来源", "effect", "说明"};
   if (!conf || !conf->tools.enabled) {
     fprintf(stderr, "%s能力矩阵没开%s\n", col ? D_YELLOW : "", col ? D_RESET : "");
     return;
   }
-  for (i = 0; i < (int)(sizeof(base) / sizeof(base[0])); i++) {
-    const char *ec = D_BLUE;
-    if (strcmp(base[i].effect, "write") == 0) ec = D_YELLOW;
-    if (col)
-      fprintf(stderr, "%s%-22s%s  %s%s%s\n", D_WHITE, base[i].name, D_RESET, ec, base[i].effect, D_RESET);
-    else
-      fprintf(stderr, "%-22s  %s\n", base[i].name, base[i].effect);
+  capability_matrix_init(&matrix);
+  if (capability_matrix_build_from_config(&matrix, conf) != 0) {
+    fprintf(stderr, "%s无法构建能力矩阵%s\n", col ? D_RED : "", col ? D_RESET : "");
+    capability_matrix_free(&matrix);
+    return;
   }
-  if (conf->tools.http_fetch_enabled) {
-    if (col) fprintf(stderr, "%s%-22s%s  %snetwork%s\n", D_WHITE, "http_get", D_RESET, D_CYAN, D_RESET);
-    else fprintf(stderr, "%-22s  network\n", "http_get");
+  for (i = 0; i < matrix.count; i++) if (shell_cap_matches(&matrix.rows[i], filter)) matched++;
+  pages = matched > 0 ? (matched + SHELL_PAGE_SIZE - 1) / SHELL_PAGE_SIZE : 1;
+  if (page < 1) page = 1;
+  if (page > pages) page = pages;
+  start = (page - 1) * SHELL_PAGE_SIZE;
+  {
+    char title[320];
+    if (filter && filter[0])
+      snprintf(title, sizeof(title), "Capability Matrix — %s · 第 %d/%d 页（%d 条）", filter, page, pages, matched);
+    else snprintf(title, sizeof(title), "Capability Matrix · 第 %d/%d 页（%d 条）", page, pages, matched);
+    shell_table_title(title, col);
   }
-  if (conf->tools.universal && conf->tools.directory && conf->tools.directory[0]) {
-    if (col)
-      fprintf(stderr, "%s%-22s%s  %swrite%s\n", D_MAGENTA, "universal_consult", D_RESET, D_YELLOW, D_RESET);
-    else
-      fprintf(stderr, "%-22s  write\n", "universal_consult");
+  shell_table_rule(widths, 4);
+  shell_table_cells(headers, widths, 4, col, 1);
+  shell_table_rule(widths, 4);
+  for (i = 0; i < matrix.count; i++) {
+    const cap_row_t *row = &matrix.rows[i];
+    char name[96], brief[160];
+    const char *cells[4];
+    if (!shell_cap_matches(row, filter)) continue;
+    if (seen++ < start) continue;
+    if (shown >= SHELL_PAGE_SIZE) break;
+    shell_brief_text(row->name, name, sizeof(name), widths[0]);
+    shell_brief_text(row->description, brief, sizeof(brief), widths[3]);
+    cells[0] = name;
+    cells[1] = shell_cap_source(row->source);
+    cells[2] = shell_cap_effect(row->effect);
+    cells[3] = brief;
+    shell_table_cells(cells, widths, 4, col, 0);
+    shown++;
   }
-  if (conf->tools.shell_enabled) {
-    if (col) fprintf(stderr, "%s%-22s%s  %sexec%s\n", D_WHITE, "run_command", D_RESET, D_MAGENTA, D_RESET);
-    else fprintf(stderr, "%-22s  exec\n", "run_command");
+  shell_table_rule(widths, 4);
+  if (!matched) {
+    fprintf(stderr, "没有匹配 '%s' 的能力；不带过滤查看完整矩阵。\n", filter ? filter : "");
+  } else {
+    fprintf(stderr, "第 %d/%d 页 · 每页 %d 条 · 共 %d 条", page, pages, SHELL_PAGE_SIZE, matched);
+    if (page < pages) {
+      if (filter && filter[0]) fprintf(stderr, " · 下一页: commands %s %d\n", filter, page + 1);
+      else fprintf(stderr, " · 下一页: commands %d\n", page + 1);
+    } else fputc('\n', stderr);
   }
-  for (i = 0; i < conf->tools.command_count; i++) {
-    const tool_command_t *c = &conf->tools.commands[i];
-    if (!c->name) continue;
-    if (col) fprintf(stderr, "%s%-22s%s  %scommand%s\n", D_GREEN, c->name, D_RESET, D_GREEN, D_RESET);
-    else fprintf(stderr, "%-22s  command\n", c->name);
-  }
+  capability_matrix_free(&matrix);
 }
 
-static void shell_print_dags(const agent_config_t *conf, int col) {
-  int i;
-  if (col) fputs(D_BOLD D_CYAN, stderr);
-  fputs("name                  说明\n", stderr);
-  if (col) fputs(D_RESET, stderr);
+static void shell_print_dags(const agent_config_t *conf, int col, const char *filter, int page) {
+  int i, matched = 0, seen = 0, shown = 0, pages, start;
+  static const int widths[] = {24, 42};
+  static const char *headers[] = {"DAG", "说明"};
   if (!conf || conf->dag_count <= 0) {
     fprintf(stderr, "%s没有已加载的 DAG%s\n", col ? D_YELLOW : "", col ? D_RESET : "");
     return;
   }
   for (i = 0; i < conf->dag_count; i++) {
+    const char *name = conf->dags[i].name ? conf->dags[i].name : "";
     const char *desc = conf->dags[i].description ? conf->dags[i].description : "";
-    char brief[48];
-    size_t n = 0;
-    while (desc[n] && desc[n] != '\n' && n + 1 < sizeof(brief)) {
-      unsigned char c = (unsigned char)desc[n];
-      int need = 1;
-      int k;
-      if ((c & 0xe0) == 0xc0) need = 2;
-      else if ((c & 0xf0) == 0xe0) need = 3;
-      else if ((c & 0xf8) == 0xf0) need = 4;
-      else if (c >= 0x80) break;
-      if (n + (size_t)need >= sizeof(brief)) break;
-      for (k = 1; k < need; k++) {
-        if (((unsigned char)desc[n + (size_t)k] & 0xc0) != 0x80) {
-          need = 0;
-          break;
+    if (!filter || !filter[0] || shell_contains_ci(name, filter) || shell_contains_ci(desc, filter)) matched++;
+  }
+  pages = matched > 0 ? (matched + SHELL_PAGE_SIZE - 1) / SHELL_PAGE_SIZE : 1;
+  if (page < 1) page = 1;
+  if (page > pages) page = pages;
+  start = (page - 1) * SHELL_PAGE_SIZE;
+  {
+    char title[320];
+    if (filter && filter[0])
+      snprintf(title, sizeof(title), "DAG catalog — %s · 第 %d/%d 页（%d 条）", filter, page, pages, matched);
+    else snprintf(title, sizeof(title), "DAG catalog · 第 %d/%d 页（%d 条）", page, pages, matched);
+    shell_table_title(title, col);
+  }
+  shell_table_rule(widths, 2);
+  shell_table_cells(headers, widths, 2, col, 1);
+  shell_table_rule(widths, 2);
+  for (i = 0; i < conf->dag_count; i++) {
+    const char *name_value = conf->dags[i].name ? conf->dags[i].name : "";
+    const char *desc = conf->dags[i].description ? conf->dags[i].description : "";
+    char name[96], brief[160];
+    const char *cells[2];
+    if (filter && filter[0] && !shell_contains_ci(name_value, filter) && !shell_contains_ci(desc, filter)) continue;
+    if (seen++ < start) continue;
+    if (shown >= SHELL_PAGE_SIZE) break;
+    shell_brief_text(name_value, name, sizeof(name), widths[0]);
+    shell_brief_text(desc, brief, sizeof(brief), widths[1]);
+    cells[0] = name;
+    cells[1] = brief;
+    shell_table_cells(cells, widths, 2, col, 0);
+    shown++;
+  }
+  shell_table_rule(widths, 2);
+  if (!matched) {
+    fprintf(stderr, "没有匹配 '%s' 的 DAG；不带过滤查看完整 catalog。\n", filter ? filter : "");
+  } else {
+    fprintf(stderr, "第 %d/%d 页 · 每页 %d 条 · 共 %d 条", page, pages, SHELL_PAGE_SIZE, matched);
+    if (page < pages) {
+      if (filter && filter[0]) fprintf(stderr, " · 下一页: dags %s %d\n", filter, page + 1);
+      else fprintf(stderr, " · 下一页: dags %d\n", page + 1);
+    } else fputc('\n', stderr);
+  }
+}
+
+static int shell_append_available(capability_matrix_t *matrix, const char *const *names, int count,
+                                  char *out, size_t cap) {
+  int i, added = 0;
+  size_t used = strlen(out);
+  for (i = 0; i < count; i++) {
+    size_t n;
+    if (!capability_matrix_find(matrix, names[i])) continue;
+    n = strlen(names[i]);
+    if (used + n + (added ? 2 : 0) + 1 >= cap) break;
+    if (added) { memcpy(out + used, ", ", 2); used += 2; }
+    memcpy(out + used, names[i], n);
+    used += n;
+    out[used] = '\0';
+    added++;
+  }
+  return added;
+}
+
+static void shell_print_help_index(int col) {
+  static const int common_widths[] = {22, 48};
+  static const char *common_headers[] = {"常用命令", "说明"};
+  static const char *common[][2] = {
+      {"ls · cd · pwd", "查看目录与切换位置"},
+      {"cat · head · tail", "读取文件内容"},
+      {"mkdir · touch", "创建目录与空文件"},
+      {"commands [过滤] [页]", "完整能力矩阵，每页 10 条"},
+      {"dags [过滤] [页]", "完整 DAG catalog，每页 10 条"},
+      {"cap NAME [JSON]", "直调能力，仍走 Policy / 审批 / 沙箱"},
+      {"build · test", "交给 Neo 选择构建或测试能力 / DAG"},
+      {"help <主题>", "查看下一级帮助，如 help matrix"},
+      {"!命令", "直接交给 /bin/sh"},
+      {"其它输入", "交给 Neo 选择能力或 DAG"},
+  };
+  static const char *common_colors[] = {D_CYAN, D_CYAN, D_CYAN, D_GREEN, D_MAGENTA,
+                                        D_YELLOW, D_GREEN, D_BLUE, D_WHITE, D_GREEN};
+  static const int topic_widths[] = {16, 58};
+  static const char *topic_headers[] = {"help 主题", "查看内容"};
+  static const char *topics[][2] = {
+      {"help shell", "本地 Shell 分类与快捷键"},
+      {"help matrix", "Capability Matrix 与常用能力"},
+      {"help dag", "DAG catalog 与研发流程"},
+      {"help project", "敏捷项目结构与 project_* 能力"},
+      {"help ai", "build / test / 自然语言的路由"},
+  };
+  static const char *topic_colors[] = {D_GREEN, D_CYAN, D_MAGENTA, D_YELLOW, D_BLUE};
+  int i;
+  shell_table_title("Neo AI Shell — help", col);
+  shell_table_rule(common_widths, 2);
+  shell_table_cells(common_headers, common_widths, 2, col, 1);
+  shell_table_rule(common_widths, 2);
+  for (i = 0; i < 10; i++) shell_table_cells_key(common[i], common_widths, 2, col, common_colors[i]);
+  shell_table_rule(common_widths, 2);
+  shell_table_title("下一级帮助", col);
+  shell_table_rule(topic_widths, 2);
+  shell_table_cells(topic_headers, topic_widths, 2, col, 1);
+  shell_table_rule(topic_widths, 2);
+  for (i = 0; i < 5; i++) shell_table_cells_key(topics[i], topic_widths, 2, col, topic_colors[i]);
+  shell_table_rule(topic_widths, 2);
+  fputs("展开全部: help all\n", stderr);
+}
+
+static void shell_print_help_shell(int col) {
+  static const int widths[] = {22, 48};
+  static const char *headers[] = {"命令", "说明"};
+  static const char *rows[][2] = {
+      {"帮助", "help / type / commands [过滤] [页] / dags [过滤] [页]"},
+      {"目录", "ls / cd / pwd / pushd / popd / dirs"},
+      {"路径", "basename / dirname / realpath"},
+      {"读取", "echo / cat / head / tail / wc"},
+      {"创建", "mkdir / touch"},
+      {"时间与主机", "date / cal / whoami / id / hostname / uptime / sys"},
+      {"环境", "env / export / unset / printenv / alias / unalias"},
+      {"会话", "history / clear / exit"},
+      {"直调能力", "cap NAME [JSON]（Policy / 审批）"},
+      {"Shell / AI", "!命令 → /bin/sh；其它 → Neo 选择能力或 DAG"},
+  };
+  int i;
+  shell_table_title("Neo AI Shell — 本地内建与路由", col);
+  shell_table_rule(widths, 2);
+  shell_table_cells(headers, widths, 2, col, 1);
+  shell_table_rule(widths, 2);
+  for (i = 0; i < 10; i++) {
+    char command[96], description[256];
+    const char *cells[2];
+    shell_brief_text(rows[i][0], command, sizeof(command), widths[0]);
+    shell_brief_text(rows[i][1], description, sizeof(description), widths[1]);
+    cells[0] = command;
+    cells[1] = description;
+    shell_table_cells(cells, widths, 2, col, 0);
+  }
+  shell_table_rule(widths, 2);
+  if (col)
+    fprintf(stderr, "%s上下方向键%s 翻历史。%sTab%s 补全。%sCtrl-U%s 清行，%sCtrl-L%s 清屏，%sCtrl-C%s 取消本行。\n",
+            D_YELLOW, D_RESET, D_YELLOW, D_RESET, D_YELLOW, D_RESET, D_YELLOW, D_RESET, D_YELLOW, D_RESET);
+  else
+    fputs("上下方向键  翻历史。Tab 补全。Ctrl-U 清行，Ctrl-L 清屏，Ctrl-C 取消本行。\n", stderr);
+}
+
+static void shell_print_help_matrix(const agent_config_t *conf, int col) {
+  capability_matrix_t matrix;
+  int i, builtins = 0, commands = 0, mcp = 0;
+  int reads = 0, writes = 0, execs = 0, networks = 0;
+  if (!conf || !conf->tools.enabled) {
+    fprintf(stderr, "%sCapability Matrix: disabled%s\n", col ? D_YELLOW : "", col ? D_RESET : "");
+    return;
+  }
+  capability_matrix_init(&matrix);
+  if (capability_matrix_build_from_config(&matrix, conf) != 0) {
+    fprintf(stderr, "%sCapability Matrix: unavailable%s\n", col ? D_RED : "", col ? D_RESET : "");
+    capability_matrix_free(&matrix);
+    return;
+  }
+  for (i = 0; i < matrix.count; i++) {
+    const cap_row_t *row = &matrix.rows[i];
+    if (row->source == CAP_SRC_BUILTIN) builtins++;
+    else if (row->source == CAP_SRC_COMMAND) commands++;
+    else if (row->source == CAP_SRC_MCP) mcp++;
+    if (row->effect == CAP_EFFECT_READ) reads++;
+    else if (row->effect == CAP_EFFECT_WRITE) writes++;
+    else if (row->effect == CAP_EFFECT_NETWORK) networks++;
+    else execs++;
+  }
+  {
+    static const int widths[] = {16, 58};
+    static const char *headers[] = {"项目", "状态 / 入口"};
+    char total[96], sources[128], effects[128];
+    snprintf(total, sizeof(total), "%d enabled", matrix.count);
+    snprintf(sources, sizeof(sources), "%d builtin, %d command, %d MCP", builtins, commands, mcp);
+    snprintf(effects, sizeof(effects), "%d read, %d write, %d exec, %d network", reads, writes, execs, networks);
+    shell_table_title("Capability Matrix 概览", col);
+    shell_table_rule(widths, 2);
+    shell_table_cells(headers, widths, 2, col, 1);
+    shell_table_rule(widths, 2);
+    {
+      const char *rows[][2] = {
+          {"总计", total}, {"来源", sources}, {"Effect", effects},
+          {"完整矩阵", "commands [过滤] [页码]（每页 10 条）"},
+          {"直接调用", "cap <能力名> [JSON参数]"},
+      };
+      size_t r;
+      for (r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
+        char value[256];
+        const char *cells[2];
+        shell_brief_text(rows[r][1], value, sizeof(value), widths[1]);
+        cells[0] = rows[r][0];
+        cells[1] = value;
+        shell_table_cells(cells, widths, 2, col, 0);
+      }
+    }
+    shell_table_rule(widths, 2);
+    {
+      static const char *files[] = {"read_file", "write_file", "edit_file", "apply_patch", "delete_file"};
+      static const char *search[] = {"list_dir", "grep", "glob", "outline", "find_symbol", "find_references"};
+      static const char *project[] = {"project_list", "project_read", "project_write"};
+      static const char *git[] = {"git_status_short", "git_diff_stat", "git_log_five", "git_diff"};
+      static const char *build[] = {"run_make", "run_pytest", "cc_build_run"};
+      static const char *network[] = {"web_search", "web_fetch", "http_get"};
+      static const int group_widths[] = {14, 60};
+      static const char *group_headers[] = {"类别", "常用能力"};
+      char values[7][512];
+      int present[7];
+      memset(values, 0, sizeof(values));
+      present[0] = shell_append_available(&matrix, files, 5, values[0], sizeof(values[0]));
+      present[1] = shell_append_available(&matrix, search, 6, values[1], sizeof(values[1]));
+      present[2] = shell_append_available(&matrix, project, 3, values[2], sizeof(values[2]));
+      present[3] = shell_append_available(&matrix, git, 4, values[3], sizeof(values[3]));
+      present[4] = shell_append_available(&matrix, build, 3, values[4], sizeof(values[4]));
+      present[5] = shell_append_available(&matrix, network, 3, values[5], sizeof(values[5]));
+      present[6] = shell_append_available(&matrix, (const char *const[]){"memory_add"}, 1, values[6], sizeof(values[6]));
+      shell_table_title("常用能力入口（完整矩阵用 commands）", col);
+      shell_table_rule(group_widths, 2);
+      shell_table_cells(group_headers, group_widths, 2, col, 1);
+      shell_table_rule(group_widths, 2);
+      {
+        static const char *labels[] = {"文件读写", "搜索与目录", "项目材料", "Git", "构建测试", "网络", "记忆"};
+        int g;
+        for (g = 0; g < 7; g++) {
+          char brief[160];
+          const char *cells[2];
+          if (!present[g]) continue;
+          shell_brief_text(values[g], brief, sizeof(brief), group_widths[1]);
+          cells[0] = labels[g];
+          cells[1] = brief;
+          shell_table_cells(cells, group_widths, 2, col, 0);
         }
       }
-      if (need <= 0) break;
-      for (k = 0; k < need; k++) brief[n + (size_t)k] = desc[n + (size_t)k];
-      n += (size_t)need;
+      shell_table_rule(group_widths, 2);
     }
-    brief[n] = '\0';
-    if (col)
-      fprintf(stderr, "%s%-22s%s  %s%s%s\n", D_MAGENTA, conf->dags[i].name ? conf->dags[i].name : "", D_RESET,
-              D_DIM, brief, D_RESET);
-    else
-      fprintf(stderr, "%-22s  %s\n", conf->dags[i].name ? conf->dags[i].name : "", brief);
   }
+  capability_matrix_free(&matrix);
+}
+
+static void shell_print_help_dag(const agent_config_t *conf, int col) {
+  static const int widths[] = {18, 56};
+  static const char *headers[] = {"入口", "行为"};
+  char total[64], devs[256] = "";
+  int i, shown = 0;
+  for (i = 0; conf && i < conf->dag_count && shown < 12; i++) {
+    const char *name = conf->dags[i].name ? conf->dags[i].name : "";
+    if (strncmp(name, "dev_", 4) != 0) continue;
+    snprintf(devs + strlen(devs), sizeof(devs) - strlen(devs), "%s%s", shown ? ", " : "", name);
+    shown++;
+  }
+  snprintf(total, sizeof(total), "%d loaded", conf ? conf->dag_count : 0);
+  shell_table_title("DAG catalog 帮助", col);
+  shell_table_rule(widths, 2);
+  shell_table_cells(headers, widths, 2, col, 1);
+  shell_table_rule(widths, 2);
+  {
+    const char *rows[][2] = {
+        {"DAG 总数", total}, {"研发 DAG", shown ? devs : "(none)"},
+        {"完整 catalog", "dags [过滤] [页码]（每页 10 条）"},
+        {"dev_requirements", "需求材料 → requirements/requirements.md"},
+        {"dev_design", "需求 → design/design.md + backlog/backlog.md"},
+        {"dev_implement", "设计/待办 → 修改源码 + implementation/change-summary.md"},
+        {"dev_verify", "make test + diff → testing/test-report.md"},
+    };
+    size_t r;
+    for (r = 0; r < sizeof(rows) / sizeof(rows[0]); r++) {
+      char value[300];
+      const char *cells[2];
+      shell_brief_text(rows[r][1], value, sizeof(value), widths[1]);
+      cells[0] = rows[r][0];
+      cells[1] = value;
+      shell_table_cells(cells, widths, 2, col, 0);
+    }
+  }
+  shell_table_rule(widths, 2);
+}
+
+static void shell_print_help_project(int col) {
+  static const int widths[] = {18, 56};
+  static const char *headers[] = {"入口", "说明"};
+  static const char *rows[][2] = {
+      {"默认根目录", "projects/<项目名>/"},
+      {"单项目兼容", "project/（需求 / 需求池 / 设计 / src / test）"},
+      {"requirements", "用户故事、范围、验收标准"},
+      {"design", "方案、接口、风险"},
+      {"backlog", "待办任务；兼容 需求池 / requirements_pool"},
+      {"implementation", "改动说明；兼容 src / 源码"},
+      {"testing", "测试记录；兼容 test / 测试"},
+      {"project_list", "列出项目与五类材料目录"},
+      {"project_read / write", "按项目、材料类型读写文本，仍受路径沙箱约束"},
+      {"项目选择", "NEO_PROJECT、.neo/current_project，或单项目自动选择"},
+  };
+  int i;
+  shell_table_title("敏捷项目材料帮助", col);
+  shell_table_rule(widths, 2);
+  shell_table_cells(headers, widths, 2, col, 1);
+  shell_table_rule(widths, 2);
+  for (i = 0; i < 10; i++) {
+    char value[300];
+    const char *cells[2];
+    shell_brief_text(rows[i][1], value, sizeof(value), widths[1]);
+    cells[0] = rows[i][0];
+    cells[1] = value;
+    shell_table_cells(cells, widths, 2, col, 0);
+  }
+  shell_table_rule(widths, 2);
+}
+
+static void shell_print_help_ai(int col) {
+  static const int widths[] = {20, 54};
+  static const char *headers[] = {"输入 / 入口", "AI Shell 行为"};
+  static const char *rows[][2] = {
+      {"build", "交给 Neo 选择构建能力或 DAG"},
+      {"test", "交给 Neo 选择测试能力或 DAG"},
+      {"cap NAME [JSON]", "直接调用矩阵能力；仍走 Policy / 审批 / 沙箱"},
+      {"commands [过滤] [页]", "查看完整 Capability Matrix，每页 10 条"},
+      {"dags [过滤] [页]", "查看完整 DAG catalog，每页 10 条"},
+      {"自然语言任务", "Neo 规划并选择 Capability Matrix 或 DAG"},
+      {"help all", "展开全部帮助主题"},
+  };
+  int i;
+  shell_table_title("AI Shell 路由帮助", col);
+  shell_table_rule(widths, 2);
+  shell_table_cells(headers, widths, 2, col, 1);
+  shell_table_rule(widths, 2);
+  for (i = 0; i < 7; i++) {
+    char value[300];
+    const char *cells[2];
+    shell_brief_text(rows[i][1], value, sizeof(value), widths[1]);
+    cells[0] = rows[i][0];
+    cells[1] = value;
+    shell_table_cells(cells, widths, 2, col, 0);
+  }
+  shell_table_rule(widths, 2);
+}
+
+static void shell_help_topic(const agent_config_t *conf, const char *topic, int col) {
+  char clean[64];
+  const char *p = topic ? topic : "";
+  size_t n = 0;
+  while (*p == ' ' || *p == '\t') p++;
+  while (*p && *p != ' ' && *p != '\t' && n + 1 < sizeof(clean)) {
+    clean[n++] = (char)(*p >= 'A' && *p <= 'Z' ? *p + 32 : *p);
+    p++;
+  }
+  clean[n] = '\0';
+  if (!clean[0] || strcmp(clean, "index") == 0) shell_print_help_index(col);
+  else if (strcmp(clean, "shell") == 0 || strcmp(clean, "builtins") == 0) shell_print_help_shell(col);
+  else if (strcmp(clean, "matrix") == 0 || strcmp(clean, "cap") == 0 || strcmp(clean, "capabilities") == 0)
+    shell_print_help_matrix(conf, col);
+  else if (strcmp(clean, "dag") == 0 || strcmp(clean, "dags") == 0) shell_print_help_dag(conf, col);
+  else if (strcmp(clean, "project") == 0 || strcmp(clean, "projects") == 0) shell_print_help_project(col);
+  else if (strcmp(clean, "ai") == 0 || strcmp(clean, "route") == 0) shell_print_help_ai(col);
+  else if (strcmp(clean, "all") == 0) {
+    shell_print_help_shell(col);
+    shell_print_help_matrix(conf, col);
+    shell_print_help_dag(conf, col);
+    shell_print_help_project(col);
+    shell_print_help_ai(col);
+  } else {
+    fprintf(stderr, "%s未知帮助主题: %s%s\n", col ? D_RED : "", clean, col ? D_RESET : "");
+    fputs("可用主题: shell · matrix · dag · project · ai · all\n", stderr);
+  }
+}
+
+static int shell_direct_capability(const agent_config_t *conf, const char *rest, int col) {
+  char name[160], args[LINE_MAX], root_real[PATH_MAX];
+  char *out = NULL;
+  size_t out_len = 0, n = 0;
+  const char *p = rest;
+  int rc;
+  if (!conf || !rest) return 1;
+  while (*p == ' ' || *p == '\t') p++;
+  while (*p && *p != ' ' && *p != '\t' && n + 1 < sizeof(name)) name[n++] = *p++;
+  name[n] = '\0';
+  if (!name[0]) {
+    fputs("用法: cap <能力名> [JSON参数]\n", stderr);
+    return 1;
+  }
+  while (*p == ' ' || *p == '\t') p++;
+  snprintf(args, sizeof(args), "%s", *p ? p : "{}");
+  if (args[0] != '{' && args[0] != '[') {
+    fprintf(stderr, "%scap:%s JSON 参数必须以 { 或 [ 开头\n", col ? D_RED : "", col ? D_RESET : "");
+    return 1;
+  }
+  if (!conf->tools.root || !realpath(conf->tools.root, root_real)) {
+    if (!getcwd(root_real, sizeof(root_real))) snprintf(root_real, sizeof(root_real), ".");
+  }
+  rc = neo_dispatch_tool(conf, root_real, name, args, &out, &out_len, 0);
+  if (out && out_len) {
+    fwrite(out, 1, out_len, stdout);
+    if (out[out_len - 1] != '\n') fputc('\n', stdout);
+    fflush(stdout);
+  } else if (rc != 0) {
+    fprintf(stderr, "%scap %s failed%s\n", col ? D_RED : "", name, col ? D_RESET : "");
+  }
+  free(out);
+  return 1;
 }
 
 static int shell_builtin(const agent_config_t *conf, const char *line) {
@@ -964,43 +1533,11 @@ static int shell_builtin(const agent_config_t *conf, const char *line) {
   const char *rest = NULL;
   if (!getenv("NEO_SHELL") || !getenv("NEO_SHELL")[0] || !line) return 0;
   col = daemon_term_color();
-  if (strcmp(line, "help") == 0 || strcmp(line, "?") == 0) {
-    static const char *rows[][2] = {
-        {"help", "列出这些内建"},
-        {"ls [路径]", "目录表。ls -a 含隐藏项"},
-        {"cd [路径]", "换目录。cd 回家，cd - 回上一处"},
-        {"pwd", "当前目录"},
-        {"pushd / popd / dirs", "目录栈"},
-        {"echo", "打印后面的字"},
-        {"cat / head / tail", "看文件。head/tail 可用 -n"},
-        {"mkdir / touch", "建目录、建空文件"},
-        {"basename / dirname", "路径的末段 / 上一级"},
-        {"realpath", "绝对路径"},
-        {"wc", "行数、词数、字节"},
-        {"date / cal", "时间、本月日历"},
-        {"whoami / id / hostname", "用户、uid、主机"},
-        {"uptime / sys", "负载与主机信息"},
-        {"env / export / unset", "环境变量"},
-        {"alias / unalias", "本进程里的别名"},
-        {"type / which", "是不是内建"},
-        {"commands / dags", "能力名、DAG"},
-        {"history", "已保存的输入"},
-        {"clear / exit", "清屏、退出。空行 Ctrl-D 也退出"},
-        {"!命令", "交给 /bin/sh"},
-        {"其它", "交给 Neo"},
-    };
-    int i;
-    if (col) fputs(D_BOLD D_CYAN, stderr);
-    fputs("命令               说明\n", stderr);
-    if (col) fputs(D_RESET, stderr);
-    for (i = 0; i < (int)(sizeof(rows) / sizeof(rows[0])); i++) shell_row(col, D_BOLD D_CYAN, rows[i][0], rows[i][1]);
-    if (col)
-      fprintf(stderr, "%s上下方向键%s 翻历史。%sTab%s 补全。%sCtrl-U%s 清行，%sCtrl-L%s 清屏，%sCtrl-C%s 取消本行。\n",
-              D_YELLOW, D_RESET, D_YELLOW, D_RESET, D_YELLOW, D_RESET, D_YELLOW, D_RESET, D_YELLOW, D_RESET);
-    else
-      fputs("上下方向键  翻历史。Tab 补全。Ctrl-U 清行，Ctrl-L 清屏，Ctrl-C 取消本行。\n", stderr);
+  if (strcmp(line, "?") == 0 || shell_cmd_is(line, "help", &rest)) {
+    shell_help_topic(conf, rest, col);
     return 1;
   }
+  if (shell_cmd_is(line, "cap", &rest)) return shell_direct_capability(conf, rest, col);
   if (shell_cmd_is(line, "echo", &rest)) {
     int nl = 1;
     if (rest && strncmp(rest, "-n", 2) == 0 && (rest[2] == '\0' || rest[2] == ' ')) {
@@ -1354,12 +1891,20 @@ static int shell_builtin(const agent_config_t *conf, const char *line) {
 #endif
     return 1;
   }
-  if (strcmp(line, "commands") == 0) {
-    shell_print_commands(conf, col);
+  if (shell_cmd_is(line, "commands", &rest)) {
+    char filter[256];
+    int page;
+    while (rest && (*rest == ' ' || *rest == '\t')) rest++;
+    shell_parse_filter_page(rest, filter, sizeof(filter), &page);
+    shell_print_commands(conf, col, filter[0] ? filter : NULL, page);
     return 1;
   }
-  if (strcmp(line, "dags") == 0) {
-    shell_print_dags(conf, col);
+  if (shell_cmd_is(line, "dags", &rest)) {
+    char filter[256];
+    int page;
+    while (rest && (*rest == ' ' || *rest == '\t')) rest++;
+    shell_parse_filter_page(rest, filter, sizeof(filter), &page);
+    shell_print_dags(conf, col, filter[0] ? filter : NULL, page);
     return 1;
   }
   if (strcmp(line, "history") == 0) {
@@ -1400,7 +1945,7 @@ static void shell_complete(char *buf, size_t cap, size_t *lenp) {
                                 "cal",      "whoami",  "id",       "hostname", "uptime",  "sys",
                                 "env",      "export",  "unset",    "printenv", "alias",   "unalias",
                                 "type",     "which",   "commands", "dags",     "history", "clear",
-                                "exit",     "quit"};
+                                "exit",     "quit",    "cap"};
   size_t len = *lenp;
   size_t start = len;
   size_t tlen;

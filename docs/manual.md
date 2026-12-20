@@ -225,7 +225,7 @@ roles: {
 
 提示符是当前目录加 `neo%`（家目录收成 `~`）。启动时不印说明，也不印 `session=shell`。说一句要做的事，这一轮就落地一块；没做完的留在会话 `shell` 里，下一句接着做。回复直接出正文：Markdown 会渲染（粗体、编号、行内代码），不显示 `结果` / `总结` 标题，也不显示 `neo>`。模型若仍写出「总结」那一段，显示时整段丢掉。
 
-内建命令在进模型之前处理，输出按列上色。`help` 列出全部。常用的有 `ls`、`cd`、`pushd`/`popd`/`dirs`、`pwd`、`echo`、`cat`/`head`/`tail`、`mkdir`、`touch`、`basename`、`dirname`、`realpath`、`wc`、`date`、`cal`、`whoami`、`id`、`hostname`、`uptime`、`sys`、`env`/`export`/`unset`、`alias`、`type`、`commands`、`dags`、`history`、`clear`、`exit`。`cd` 不带参数回家目录，`cd -` 回到上一处。`history` 写在 `.neo/shell_history`，最多保留 200 条，重启后上下方向键还能翻到。Tab 补全命令和路径；Ctrl-U 清掉当前行，Ctrl-L 清屏，Ctrl-C 取消本行，空行 Ctrl-D 退出。以 `!` 开头的一行交给 `/bin/sh`。
+内建命令在进模型之前处理，输出按列上色。`help` 顶层先展示 10 条常用命令（目录、读取、创建、`commands`、`dags`、`cap`、`build/test`、Shell 与 AI 路由），再展示 5 个彩色下级主题：`help shell`（本地内建）、`help matrix`（Capability Matrix）、`help dag`（DAG）、`help project`（敏捷项目材料）、`help ai`（AI Shell 路由）；`help all` 可展开全部。`commands [过滤] [页码]` 是完整矩阵二级页，每页最多 10 条，例如 `commands project`、`commands git`、`commands read 2`；`dags [过滤] [页码]` 同样每页 10 条并显示下一页命令。`cap <能力名> [JSON参数]` 不经过模型直接调用矩阵能力，但仍执行 Policy、审批和路径沙箱，例如 `cap project_list {}`。`cd` 不带参数回家目录，`cd -` 回到上一处。`history` 写在 `.neo/shell_history`，最多保留 200 条，重启后上下方向键还能翻到。Tab 补全命令和路径；Ctrl-U 清掉当前行，Ctrl-L 清屏，Ctrl-C 取消本行，空行 Ctrl-D 退出。以 `!` 开头的一行交给 `/bin/sh`。
 
 ![help](shell-help.png)
 
@@ -349,6 +349,8 @@ Blender：**优先** headless 套餐（`./neo dag run blender_cup` 等，见 `ca
 节点类型概要：`tool` / `llm`（步骤字段 `"tools": "on"|"off"`）/ `loop` / `route`。
 
 Planner 会先建立当前工作区的只读路径快照，再生成“满足验收条件的最小 DAG”。`--steps` 是预算上限而不是必须凑满的步数；可直接回答的问题通常只规划 1 个 LLM 节点。现编计划必须包含 `plan.objective`、`constraints`、`assumptions`、`acceptance` 与 `budget.max_steps`。无效 JSON、缺契约、预算超限、catalog 固定输入不匹配或 DAG materialize 失败会携带具体错误自动请求修复，最多修复 2 次。执行期拓扑目前仍冻结。
+
+敏捷项目材料通过能力矩阵的 `project_list` / `project_read` / `project_write` 管理。默认客户仓库布局为 `projects/<项目名>/{requirements,design,backlog,implementation,testing}`；单项目仓库可以直接使用 `project/{需求,需求池,设计,src,test}`，能力会识别这些目录别名并继续限制在当前仓库内。多项目仓库执行 `dags/dev/` 前用 `NEO_PROJECT` 或 `.neo/current_project` 指定项目。
 
 可选收紧规划（默认仍允许现编 `dags`）：
 

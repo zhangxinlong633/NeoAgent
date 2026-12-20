@@ -2934,7 +2934,8 @@ static const char *tool_line_color(const char *name) {
   if (strcmp(name, "read_file") == 0 || strcmp(name, "list_dir") == 0 ||
       strcmp(name, "grep") == 0 || strcmp(name, "glob") == 0 || strcmp(name, "stat") == 0 ||
       strcmp(name, "outline") == 0 || strcmp(name, "read_document") == 0 ||
-      strcmp(name, "find_symbol") == 0 || strcmp(name, "find_references") == 0)
+      strcmp(name, "find_symbol") == 0 || strcmp(name, "find_references") == 0 ||
+      strcmp(name, "project_list") == 0 || strcmp(name, "project_read") == 0)
     return "\033[34m";
   if (strcmp(name, "write_file") == 0 || strcmp(name, "append_file") == 0 ||
       strcmp(name, "edit_file") == 0 || strcmp(name, "apply_patch") == 0 ||
@@ -3138,7 +3139,8 @@ static const char *tool_effect_label(const char *name) {
       strcmp(name, "mkdir") == 0 || strcmp(name, "propose_capability") == 0 ||
       strcmp(name, "memory_add") == 0 || strcmp(name, "edit_file") == 0 ||
       strcmp(name, "apply_patch") == 0 || strcmp(name, "delete_file") == 0 ||
-      strcmp(name, "copy_file") == 0 || strcmp(name, "move_file") == 0)
+      strcmp(name, "copy_file") == 0 || strcmp(name, "move_file") == 0 ||
+      strcmp(name, "project_write") == 0)
     return "write";
   if (strcmp(name, "http_get") == 0 || strcmp(name, "web_search") == 0 ||
       strcmp(name, "web_fetch") == 0)

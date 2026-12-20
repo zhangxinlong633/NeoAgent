@@ -148,7 +148,7 @@ dag: {
 ./scripts/neo-ask --dag diamond
 ```
 
-常用 catalog 图（需 `dag_directory: "dags"`）：`show_time`、`repo_pulse`、**`workspace_brief`**、`list_overview`、`inspect_path`、`search_context`、`append_memo`。研发文本流：`dev_requirements`、`dev_design`、`dev_implement`、`dev_verify`，阶段结论写在 `cases/`。详见 [`../dags/README.md`](../dags/README.md) 与 [`../cases/README.md`](../cases/README.md)。
+常用 catalog 图（需 `dag_directory: "dags"`）：`show_time`、`repo_pulse`、**`workspace_brief`**、`list_overview`、`inspect_path`、`search_context`、`append_memo`。研发文本流：`dev_requirements`、`dev_design`、`dev_implement`、`dev_verify`，通过 `project_read` / `project_write` 将阶段结论写入 `projects/<project>/requirements|design|backlog|implementation|testing`（兼容单项目 `project/` 和常见目录别名）。详见 [`../dags/README.md`](../dags/README.md) 与 [`../dags/dev/README.md`](../dags/dev/README.md)。
 
 ### 可观测（stderr）
 

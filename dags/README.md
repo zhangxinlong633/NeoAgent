@@ -28,7 +28,7 @@ Planner（`neo plan` / `neo run`）生成 catalog（含 `when` / `when_not` / `r
 |--------|------|
 | `baseline/` | 多步 tool→LLM 稳定编排示范 |
 | `workspace/` | 仓库旁路：读览、搜索、备忘；`workspace_brief` 写结构简报，`host_snapshot` / `ship_check` 写交接事实与备忘到 `.neo/cases/` |
-| `dev/` | 研发阶段图：需求、设计、实现、验证，结论写到 `cases/` 文本 |
+| `dev/` | 研发阶段图：需求、设计、待办、实现、验证，通过 `project_*` 能力写入客户仓库的项目材料 |
 | `edge/` | 边缘 / 工业联锁图预留；**不**列入 `load` |
 | `proposed/` | 草稿区；当前默认不加载 |
 

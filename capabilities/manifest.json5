@@ -1,6 +1,6 @@
 {
   version: 1,
   // load 每项为一层扫描目录（不递归）。unix/ 内另有 enabled.json5 白名单。
-  load: ["local", "git", "unix"],
+  load: ["local", "git", "unix", "project"],
   proposed: "proposed",
 }

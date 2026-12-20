@@ -1,0 +1,22 @@
+{
+  name: "project_list",
+  description: "List projects and their available requirements, design, backlog, implementation, and testing material directories.",
+  when: [
+    "Need to discover customer-repository projects before reading or writing project text",
+    "The user asks which projects or material categories exist",
+  ],
+  when_not: [
+    "The exact project and material kind are already known (use project_read or project_write)",
+    "Need filesystem paths outside the customer repository",
+  ],
+  tags: ["project", "requirements", "design", "backlog", "read"],
+  outcome: "JSON with root mode and projects, including discovered material aliases and file counts.",
+  argv: ["./scripts/tools/project_store.py", "--action", "list"],
+  timeout_sec: 10,
+  max_output_bytes: 32768,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {},
+  },
+}

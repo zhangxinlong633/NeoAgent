@@ -1,0 +1,30 @@
+{
+  name: "project_read",
+  description: "Read one text file or a bounded aggregate of files from a project's requirements, design, backlog, implementation, or testing material.",
+  when: [
+    "Need the written requirements, design, backlog, implementation summary, or testing record for a project",
+    "Need to continue an agile development workflow from repository text",
+  ],
+  when_not: [
+    "Need to write or append project material (use project_write)",
+    "Need to read arbitrary binary files",
+  ],
+  tags: ["project", "requirements", "design", "backlog", "implementation", "testing", "read"],
+  outcome: "UTF-8 material text with file headings, bounded to 64 KiB.",
+  argv: ["./scripts/tools/project_store.py", "--action", "read"],
+  timeout_sec: 10,
+  max_output_bytes: 70000,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      project: { type: "string", description: "Project directory name. Omit for the configured/current or sole project." },
+      kind: {
+        type: "string",
+        description: "Material kind: requirements, design, backlog, implementation, testing, or aliases such as src/test/需求池.",
+      },
+      file: { type: "string", description: "Optional clean relative text file path under the material directory." },
+    },
+    required: ["kind"],
+  },
+}

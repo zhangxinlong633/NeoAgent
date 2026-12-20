@@ -76,6 +76,29 @@ Neo 在配置中启用 `capability_matrix` 后，会构建一张 **能力张量*
 | `web_search` | 仅当 `web_search_enabled: true`。参数 `query`。返回若干条公开网页的标题和链接。默认关闭。 |
 | `web_fetch` | 仅当 `web_fetch_enabled: true`。参数 `url`，必须是 https。拒绝回环、内网和链路本地地址。默认关闭。 |
 
+#### 项目材料能力（`capabilities/project/`）
+
+默认加载三行能力，读取和写入当前客户仓库中的敏捷研发文本：
+
+| 能力 | 行为 |
+|------|------|
+| `project_list` | 列出项目，探测五类材料目录及文本文件数。 |
+| `project_read` | 读取某项目某类材料：可读单文件，也可聚合读取一个目录，限制 64 KiB。 |
+| `project_write` | 创建、替换或追加 UTF-8 文本；限制 256 KiB，拒绝二进制、绝对路径、`..` 和符号链接逃逸。 |
+
+默认结构：
+
+```text
+projects/<project>/
+  requirements/     # 用户故事、范围、验收标准
+  design/           # 方案、接口、风险
+  backlog/          # 待办任务
+  implementation/   # 改动说明
+  testing/          # 测试记录
+```
+
+兼容单项目根目录 `project/`，并识别 `需求`、`需求池`、`设计`、`src`/`源码`、`test`/`测试` 等别名。`project` 参数省略时依次读取 `NEO_PROJECT`、`.neo/current_project`；仍为空且根目录只有一个项目时自动选中该项目。`NEO_PROJECT_ROOT` 可以显式指定项目根目录。全部路径解析与写入仍受当前仓库沙箱限制。
+
 ### 1.2 MCP stdio（能力矩阵 loader）
 
 在 `capability_matrix.mcp_servers` 声明本地 MCP 子进程（**仅 stdio**；`url` 字段若填写会告警并跳过）：

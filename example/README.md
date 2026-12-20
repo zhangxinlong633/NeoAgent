@@ -4,6 +4,7 @@
 
 1. **Claw 拼装演示**：`soul` / `bootstrap` / `rules` / `memory` 如何注入 system prompt（与 [`docs/claw.md`](../docs/claw.md) 一致）。
 2. **日常用法样例**：见 [`usage/`](usage/)——会话、JSON 输出、DAG、角色切换、高铁查询等可复制命令。
+3. **敏捷研发项目样例**：见 [`agile-calculator/`](agile-calculator/README.md)——Neo 通过 `project_*` 能力完成计算器的需求、设计、待办、实现和验证。
 
 > 本目录中的 `AGENTS.md` 是**运行时** bootstrap 示例，**不是**仓库根开发约束（开发约束见根目录 `AGENTS.md` / `CLAUDE.md`）。
 
@@ -57,5 +58,6 @@ NEO_DISABLE_TOOLS=1 ./neo -c example/neo-claw-example.json5 -d \
 4. `MEMORY.md` — memory.path（vector 关闭时的截断注入）
 5. `neo-claw-example.json5` — 上述 claw 演示用配置
 6. `usage/` — 日常用法样例（命令清单）
+7. `agile-calculator/` — 可直接运行的计算器客户仓库样例
 
 `skills` 已废弃；正式配置用仓库根 `rules/` 与 `capability_matrix.directory`。

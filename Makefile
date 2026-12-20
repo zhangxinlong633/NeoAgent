@@ -215,7 +215,9 @@ test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TE
 	./$(TEST_NEO_SESSION)
 	./$(TEST_CONFIG_ROLES)
 	./tests/cli_capability_matrix.sh
+	./tests/test_shell_help.sh
 	python3 tests/test_plan_repair.py
+	python3 tests/test_project_store.py
 	python3 tests/test_tool_hist_compact.py
 	python3 tests/test_session_tool_digest.py
 

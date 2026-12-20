@@ -1,0 +1,33 @@
+{
+  name: "project_write",
+  description: "Create, replace, or append a UTF-8 project material file in requirements, design, backlog, implementation, or testing.",
+  when: [
+    "Need to save a project requirement, design, backlog item, implementation summary, or testing record",
+    "A development DAG has produced a stage result that must persist as repository text",
+  ],
+  when_not: [
+    "Only need to read existing project material (use project_read)",
+    "Content is binary or the target escapes the customer repository",
+  ],
+  tags: ["project", "requirements", "design", "backlog", "implementation", "testing", "write"],
+  outcome: "JSON with the repository-relative path, mode, and written byte count.",
+  argv: ["./scripts/tools/project_store.py", "--action", "write"],
+  timeout_sec: 10,
+  max_output_bytes: 4096,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      project: { type: "string", description: "Project directory name. Omit for the configured/current or sole project." },
+      kind: {
+        type: "string",
+        description: "Material kind: requirements, design, backlog, implementation, testing, or aliases such as src/test/需求池.",
+      },
+      file: { type: "string", description: "Clean relative text file path under the material directory." },
+      content: { type: "string", description: "UTF-8 text content, up to 256 KiB." },
+      mode: { type: "string", enum: ["replace", "append"], description: "Replace the file (default) or append." },
+      create_project: { type: "boolean", description: "Allow creating a missing project directory in a multi-project root." },
+    },
+    required: ["kind", "file", "content"],
+  },
+}
