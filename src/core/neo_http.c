@@ -10,6 +10,7 @@
 #include "BearHttpsClient.h"
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,17 @@ void neo_http_response_free(neo_http_response_t *r) {
   r->status = 0;
   free(r->location);
   r->location = NULL;
+  r->error[0] = '\0';
+  r->request_id[0] = '\0';
+  r->retry_after_sec = 0;
+}
+
+static void neo_http_set_error(neo_http_response_t *out, const char *fmt, ...) {
+  va_list ap;
+  if (!out || !fmt) return;
+  va_start(ap, fmt);
+  vsnprintf(out->error, sizeof(out->error), fmt, ap);
+  va_end(ap);
 }
 
 static void neo_http_response_clear(neo_http_response_t *out) {
@@ -32,6 +44,9 @@ static void neo_http_response_clear(neo_http_response_t *out) {
   out->body_len = 0;
   out->status = 0;
   out->location = NULL;
+  out->error[0] = '\0';
+  out->request_id[0] = '\0';
+  out->retry_after_sec = 0;
 }
 
 /* Bear 的 connection_timeout 以毫秒计（IPv4 connect 路径）；默认仅 2s。 */
@@ -74,7 +89,8 @@ static int neo_http_url_host(const char *url, char *out, size_t out_sz) {
  * ip_storage / ips 须在 fetch 完成前保持有效。
  */
 static int neo_http_pin_system_dns(BearHttpsRequest *req, const char *url, char *ip_storage,
-                                   size_t ip_storage_sz, const char **ips, int *ips_n) {
+                                   size_t ip_storage_sz, const char **ips, int *ips_n,
+                                   neo_http_response_t *out) {
   char host[256];
   struct addrinfo hints, *res = NULL, *ai;
   int ga;
@@ -100,6 +116,8 @@ static int neo_http_pin_system_dns(BearHttpsRequest *req, const char *url, char 
   hints.ai_socktype = SOCK_STREAM;
   ga = getaddrinfo(host, NULL, &hints, &res);
   if (ga != 0 || !res) {
+    neo_http_set_error(out, "DNS resolve failed for %s: %s", host,
+                       ga != 0 ? gai_strerror(ga) : "no address");
     fprintf(stderr, "neo http: DNS resolve failed for %s: %s\n", host,
             ga != 0 ? gai_strerror(ga) : "no address");
     return -1;
@@ -118,6 +136,7 @@ static int neo_http_pin_system_dns(BearHttpsRequest *req, const char *url, char 
     return 0;
   }
   freeaddrinfo(res);
+  neo_http_set_error(out, "no IPv4 address for %s", host);
   fprintf(stderr, "neo http: no IPv4 for %s\n", host);
   return -1;
 }
@@ -130,6 +149,8 @@ static int neo_http_copy_body(BearHttpsResponse *resp, size_t max_body, neo_http
 
   body = BearHttpsResponse_read_body_str(resp);
   if (BearHttpsResponse_error(resp)) {
+    neo_http_set_error(out, "read body: %s",
+                       BearHttpsResponse_get_error_msg(resp) ? BearHttpsResponse_get_error_msg(resp) : "unknown");
     fprintf(stderr, "neo http: read body: %s\n",
             BearHttpsResponse_get_error_msg(resp) ? BearHttpsResponse_get_error_msg(resp) : "unknown");
     return -1;
@@ -151,15 +172,32 @@ static int neo_http_finish(BearHttpsRequest *req, BearHttpsResponse *resp, size_
                            neo_http_response_t *out) {
   int rc = -1;
   if (!resp) {
+    neo_http_set_error(out, "fetch returned no response");
     fprintf(stderr, "neo http: fetch returned NULL\n");
     goto done;
   }
   if (BearHttpsResponse_error(resp)) {
+    neo_http_set_error(out, "%s",
+                       BearHttpsResponse_get_error_msg(resp) ? BearHttpsResponse_get_error_msg(resp) : "request failed");
     fprintf(stderr, "neo http: %s\n",
             BearHttpsResponse_get_error_msg(resp) ? BearHttpsResponse_get_error_msg(resp) : "request failed");
     goto done;
   }
   out->status = (long)BearHttpsResponse_get_status_code(resp);
+  {
+    const char *rid = BearHttpsResponse_get_header_value_by_key(resp, "x-request-id");
+    const char *ra = BearHttpsResponse_get_header_value_by_key(resp, "Retry-After");
+    if (!rid) rid = BearHttpsResponse_get_header_value_by_key(resp, "x-ds-trace-id");
+    if (!rid) rid = BearHttpsResponse_get_header_value_by_sanitized_key(resp, "x-request-id");
+    if (!rid) rid = BearHttpsResponse_get_header_value_by_sanitized_key(resp, "x-ds-trace-id");
+    if (!ra) ra = BearHttpsResponse_get_header_value_by_sanitized_key(resp, "Retry-After");
+    if (rid && rid[0]) snprintf(out->request_id, sizeof(out->request_id), "%s", rid);
+    if (ra && ra[0]) {
+      char *end = NULL;
+      long seconds = strtol(ra, &end, 10);
+      if (end && end != ra && seconds > 0) out->retry_after_sec = seconds;
+    }
+  }
   /* 3xx 的跳转目标：交给上层决定跟不跟（上层还要按白名单逐跳校验）。 */
   if (out->status >= 300 && out->status < 400) {
     const char *loc = BearHttpsResponse_get_header_value_by_key(resp, "Location");
@@ -188,9 +226,12 @@ int neo_http_get(const char *url, size_t max_body, int timeout_sec, neo_http_res
   if (!url || !out) return -1;
   neo_http_response_clear(out);
   req = newBearHttpsRequest(url);
-  if (!req) return -1;
+  if (!req) {
+    neo_http_set_error(out, "cannot create HTTPS request");
+    return -1;
+  }
   neo_http_apply_timeout(req, timeout_sec);
-  if (neo_http_pin_system_dns(req, url, ip_storage, sizeof(ip_storage), ips, &ips_n) != 0) {
+  if (neo_http_pin_system_dns(req, url, ip_storage, sizeof(ip_storage), ips, &ips_n, out) != 0) {
     BearHttpsRequest_free(req);
     return -1;
   }
@@ -214,9 +255,12 @@ int neo_http_post_json(const char *url, const char *bearer_or_null, const char *
   if (!url || !json_body || !out) return -1;
   neo_http_response_clear(out);
   req = newBearHttpsRequest(url);
-  if (!req) return -1;
+  if (!req) {
+    neo_http_set_error(out, "cannot create HTTPS request");
+    return -1;
+  }
   neo_http_apply_timeout(req, timeout_sec);
-  if (neo_http_pin_system_dns(req, url, ip_storage, sizeof(ip_storage), ips, &ips_n) != 0) {
+  if (neo_http_pin_system_dns(req, url, ip_storage, sizeof(ip_storage), ips, &ips_n, out) != 0) {
     BearHttpsRequest_free(req);
     return -1;
   }

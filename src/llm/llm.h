@@ -10,6 +10,24 @@ typedef struct {
 
 void llm_response_free(llm_response_t *r);
 
+/* 最近一次 LLM 失败的结构化信息。CLI JSON、daemon 与桌面端共用同一语义。 */
+typedef struct {
+  char code[40];          /* llm_transport / llm_auth / llm_rate_limited ... */
+  char message[512];      /* 面向用户的脱敏摘要 */
+  char hint[384];         /* 下一步操作建议 */
+  char provider_code[96]; /* 上游 error.code/type，可空 */
+  char request_id[128];   /* x-request-id，可空 */
+  long http_status;       /* 传输失败时 0 */
+  int retryable;
+  int attempts;
+} llm_error_t;
+
+const llm_error_t *llm_last_error(void);
+void llm_error_clear(void);
+
+/* agent_tools 在 HTTP 200 后解析 messages/tool_calls 失败时，补记响应格式错误。 */
+void llm_note_invalid_response(const char *message);
+
 int llm_chat(const char *base_url, const char *model, const char *api_key,
              int max_tokens, double temperature,
              const char *system_prompt, const char *user_message,

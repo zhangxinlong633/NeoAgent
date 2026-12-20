@@ -2824,6 +2824,7 @@ static int final_answer_without_tools(const agent_config_t *conf, const char *sy
       out_text->size = 0;
       if (msg_content_to_llm(msg, out_text) == 0 && out_text->data && out_text->data[0]) rc = 0;
     }
+    if (rc != 0) llm_note_invalid_response(!doc ? "模型返回了无效 JSON" : "模型最终回答缺少有效 content");
     if (doc) yyjson_doc_free(doc);
   }
 done:
@@ -2927,6 +2928,7 @@ int agent_run_with_tools(
 
       doc = yyjson_read(raw.data, raw.size, 0);
       if (!doc) {
+        llm_note_invalid_response("模型返回了无法解析的 JSON");
         fprintf(stderr, "neo: tool round JSON parse error\n");
         llm_response_free(&raw);
         neo_buf_free(&body);
@@ -2936,6 +2938,7 @@ int agent_run_with_tools(
       root = yyjson_doc_get_root(doc);
       msg = choice0_message(root);
       if (!msg) {
+        llm_note_invalid_response("模型响应缺少 choices[0].message");
         fprintf(stderr, "neo: no message in response\n");
         yyjson_doc_free(doc);
         llm_response_free(&raw);
@@ -2953,6 +2956,7 @@ int agent_run_with_tools(
         out_text->size = 0;
         if (msg_content_to_llm(msg, out_text) != 0) {
           if (llm_extract_content_json(raw.data, out_text) != 0) {
+            llm_note_invalid_response("模型回答缺少有效 content");
             yyjson_doc_free(doc);
             llm_response_free(&raw);
             neo_buf_free(&body);
@@ -3013,6 +3017,7 @@ int agent_run_with_tools(
         llm_response_free(&raw);
 
         if (ncalls == 0) {
+          llm_note_invalid_response("模型声明了 tool_calls，但缺少有效工具调用");
           neo_buf_free(&body);
           neo_buf_free(&hist);
           return -1;

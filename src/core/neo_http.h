@@ -13,6 +13,9 @@ typedef struct neo_http_response {
   size_t body_len;
   long status;    /* HTTP 状态码；传输失败时为 0 */
   char *location; /* 3xx 的 Location 原值（可能为相对路径）；可为 NULL */
+  char error[256]; /* 传输层错误；不包含请求头或鉴权信息 */
+  char request_id[128]; /* 服务端返回的请求 ID，便于对照上游日志 */
+  long retry_after_sec; /* 429/503 的 Retry-After（仅整数秒），无则 0 */
 } neo_http_response_t;
 
 void neo_http_response_free(neo_http_response_t *r);

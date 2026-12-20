@@ -143,7 +143,7 @@ static int neo_write_reply_file(const char *path, const char *data, size_t size)
  * 聊天机读输出：OpenAI chat.completion 兼容 JSON（便于现有 SDK/脚本对接）。
  * 成功：id/object/created/model/choices[0].message.content/finish_reason/usage；
  * 另附 neo.session / neo.role（扩展字段，标准客户端可忽略）。
- * 失败：{"error":{"message","type","code"}}。
+ * 失败：OpenAI error 形状，并附 retryable/http_status/attempts/hint/request_id。
  */
 static int neo_emit_chat_json(FILE *fp, int ok, const char *text, size_t text_len,
                               const char *session_id, const char *role,
@@ -167,15 +167,27 @@ static int neo_emit_chat_json(FILE *fp, int ok, const char *text, size_t text_le
 
   if (!ok) {
     yyjson_mut_val *err = yyjson_mut_obj(doc);
+    const llm_error_t *le = llm_last_error();
+    int detailed = le && le->code[0] && le->message[0];
     if (!err) {
       yyjson_mut_doc_free(doc);
       return -1;
     }
-    yyjson_mut_obj_add_str(doc, err, "message",
-                           error && error[0] ? error : "failed");
-    yyjson_mut_obj_add_str(doc, err, "type", "neo_error");
-    yyjson_mut_obj_add_str(doc, err, "code", "llm_request_failed");
+    yyjson_mut_obj_add_str(doc, err, "message", detailed ? le->message :
+                           (error && error[0] ? error : "failed"));
+    yyjson_mut_obj_add_str(doc, err, "type", detailed ? "neo_llm_error" : "neo_error");
+    yyjson_mut_obj_add_str(doc, err, "code", detailed ? le->code : "llm_request_failed");
     yyjson_mut_obj_add_null(doc, err, "param");
+    if (detailed) {
+      yyjson_mut_obj_add_bool(doc, err, "retryable", le->retryable != 0);
+      yyjson_mut_obj_add_int(doc, err, "http_status", le->http_status);
+      yyjson_mut_obj_add_int(doc, err, "attempts", le->attempts);
+      if (le->hint[0]) yyjson_mut_obj_add_strcpy(doc, err, "hint", le->hint);
+      if (le->provider_code[0])
+        yyjson_mut_obj_add_strcpy(doc, err, "provider_code", le->provider_code);
+      if (le->request_id[0])
+        yyjson_mut_obj_add_strcpy(doc, err, "request_id", le->request_id);
+    }
     yyjson_mut_obj_add_val(doc, root, "error", err);
   } else {
     yyjson_mut_val *choices, *choice, *message, *usage, *neo;
@@ -1204,7 +1216,13 @@ int main(int argc, char **argv) {
                                        model_name, "LLM request failed");
         }
       } else {
-        fprintf(stderr, "neo: LLM request failed\n");
+        const llm_error_t *le = llm_last_error();
+        if (le && le->message[0]) {
+          fprintf(stderr, "neo: LLM 错误 [%s] %s\n", le->code, le->message);
+          if (le->hint[0]) fprintf(stderr, "neo: 建议: %s\n", le->hint);
+        } else {
+          fprintf(stderr, "neo: LLM request failed\n");
+        }
       }
       neo_session_free_ids(session_ids, n_session_ids);
       config_free(&conf);
