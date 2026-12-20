@@ -1,0 +1,27 @@
+{
+  name: "git_blame",
+  description: "Show git blame for one workspace file, optionally limited to a line range.",
+  when: [
+    "Need to know which commit last changed a line before editing it",
+    "Investigating why a piece of code exists",
+  ],
+  when_not: [
+    "Need the current file contents (use read_file)",
+    "The workspace is not a git repository",
+  ],
+  tags: ["git", "vcs", "read", "code"],
+  outcome: "git blame lines, or ERROR.",
+  argv: ["./scripts/tools/git_blame.py"],
+  timeout_sec: 20,
+  max_output_bytes: 16384,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "Relative file path" },
+      start_line: { type: "integer", description: "Optional 1-based first line" },
+      end_line: { type: "integer", description: "Optional 1-based last line" },
+    },
+    required: ["path"],
+  },
+}

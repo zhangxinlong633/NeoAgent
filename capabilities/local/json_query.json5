@@ -1,0 +1,26 @@
+{
+  name: "json_query",
+  description: "Read one field from a JSON or JSON5 file in the workspace. key uses dots, and list indexes are numbers, e.g. items.0.name.",
+  when: [
+    "Need one value from a JSON file without reading the whole document",
+    "A config or data file is JSON and the question names a field",
+  ],
+  when_not: [
+    "The file is not JSON (use read_file or read_document)",
+    "Need to change the file (use edit_file)",
+  ],
+  tags: ["json", "read", "local"],
+  outcome: "The selected JSON value, or ERROR.",
+  argv: ["./scripts/tools/json_query.py"],
+  timeout_sec: 5,
+  max_output_bytes: 8192,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "Relative JSON file path under the workspace root" },
+      key: { type: "string", description: "Dot path, e.g. model.name or items.0.id" },
+    },
+    required: ["path", "key"],
+  },
+}

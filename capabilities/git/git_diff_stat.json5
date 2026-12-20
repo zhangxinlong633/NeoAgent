@@ -1,0 +1,19 @@
+{
+  name: "git_diff_stat",
+  description: "Show a short summary of unstaged and staged changes in the workspace repository.",
+  when: [
+    "Need to know which files changed and how large the diff is",
+    "Before summarizing local edits, without printing the full patch",
+  ],
+  when_not: [
+    "Need the full patch text (this command only prints the stat summary)",
+    "The workspace is not a git repository",
+  ],
+  tags: ["git", "vcs", "read"],
+  outcome: "git diff --stat HEAD output, or a git error.",
+  argv: ["/usr/bin/git", "diff", "--stat", "HEAD"],
+  timeout_sec: 15,
+  max_output_bytes: 65536,
+  pass_args: "env",
+  parameters: { type: "object", properties: {} },
+}

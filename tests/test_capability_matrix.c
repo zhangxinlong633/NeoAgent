@@ -88,6 +88,21 @@ static int test_build_schema_fixture(void) {
   row = capability_matrix_find(&m, "glob");
   if (!row || row->effect != CAP_EFFECT_READ || row->builtin_id != CAP_BUILTIN_GLOB)
     FAIL("glob row");
+  row = capability_matrix_find(&m, "delete_file");
+  if (!row || row->effect != CAP_EFFECT_WRITE || row->builtin_id != CAP_BUILTIN_DELETE_FILE)
+    FAIL("delete_file row");
+  row = capability_matrix_find(&m, "copy_file");
+  if (!row || row->effect != CAP_EFFECT_WRITE || row->builtin_id != CAP_BUILTIN_COPY_FILE)
+    FAIL("copy_file row");
+  row = capability_matrix_find(&m, "move_file");
+  if (!row || row->effect != CAP_EFFECT_WRITE || row->builtin_id != CAP_BUILTIN_MOVE_FILE)
+    FAIL("move_file row");
+  row = capability_matrix_find(&m, "find_symbol");
+  if (!row || row->effect != CAP_EFFECT_READ || row->builtin_id != CAP_BUILTIN_FIND_SYMBOL)
+    FAIL("find_symbol row");
+  row = capability_matrix_find(&m, "find_references");
+  if (!row || row->effect != CAP_EFFECT_READ || row->builtin_id != CAP_BUILTIN_FIND_REFERENCES)
+    FAIL("find_references row");
 
   if (capability_matrix_find(&m, "http_get")) FAIL("http_get should be absent");
   if (capability_matrix_find(&m, "run_command")) FAIL("run_command absent when shell off");
@@ -1109,6 +1124,56 @@ static int test_web_and_document(void) {
     FAIL("png metadata");
   }
   free(out);
+  if (neo_dispatch_tool(&conf, root, "write_file",
+                        "{\"path\":\"tests/fixtures/_cap_copy_src.txt\",\"content\":\"copy-me\"}",
+                        &out, &out_len, 0) != 0)
+    FAIL("write copy src");
+  free(out);
+  out = NULL;
+  if (neo_dispatch_tool(&conf, root, "copy_file",
+                        "{\"source\":\"tests/fixtures/_cap_copy_src.txt\",\"dest\":\"tests/fixtures/_cap_copy_dst.txt\"}",
+                        &out, &out_len, 0) != 0)
+    FAIL("copy_file");
+  if (!out || strcmp(out, "ok") != 0) {
+    free(out);
+    FAIL("copy_file result");
+  }
+  free(out);
+  out = NULL;
+  if (neo_dispatch_tool(&conf, root, "move_file",
+                        "{\"source\":\"tests/fixtures/_cap_copy_dst.txt\",\"dest\":\"tests/fixtures/_cap_moved.txt\"}",
+                        &out, &out_len, 0) != 0)
+    FAIL("move_file");
+  free(out);
+  out = NULL;
+  if (neo_dispatch_tool(&conf, root, "delete_file", "{\"path\":\"tests/fixtures/_cap_moved.txt\"}",
+                        &out, &out_len, 0) != 0)
+    FAIL("delete_file");
+  if (!out || strcmp(out, "ok") != 0) {
+    free(out);
+    FAIL("delete_file result");
+  }
+  free(out);
+  out = NULL;
+  if (access("tests/fixtures/_cap_moved.txt", F_OK) == 0) FAIL("delete_file left the file");
+  if (neo_dispatch_tool(&conf, root, "delete_file", "{\"path\":\"../outside.txt\"}", &out, &out_len, 0) != 0)
+    FAIL("delete escape dispatch");
+  if (!out || !strstr(out, "ERROR")) {
+    free(out);
+    FAIL("delete_file should reject ..");
+  }
+  free(out);
+  if (neo_dispatch_tool(&conf, root, "find_symbol", "{\"name\":\"tool_find_symbol\",\"path\":\"src/capability/agent_tools.c\"}",
+                        &out, &out_len, 0) != 0)
+    FAIL("find_symbol");
+  if (!out || !strstr(out, "tool_find_symbol")) {
+    fprintf(stderr, "find_symbol out: %s\n", out ? out : "(null)");
+    free(out);
+    FAIL("find_symbol result");
+  }
+  free(out);
+  out = NULL;
+  unlink("tests/fixtures/_cap_copy_src.txt");
   unlink("tests/fixtures/doc_hello.pdf");
   unlink("tests/fixtures/doc_pixel.png");
   unlink("tests/fixtures/doc_sheet.xlsx");

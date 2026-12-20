@@ -74,7 +74,10 @@ function cacheElements() {
     'context-close', 'context-session-title', 'context-session-id', 'context-model', 'context-provider',
     'context-engine-status', 'context-workspace-copy', 'context-workspace-path', 'context-branch', 'context-config-name',
     'scrim', 'delete-modal', 'delete-description', 'delete-cancel', 'delete-confirm', 'toast-region', 'context-footnote-button',
-    'command-button', 'changes-toggle', 'changes-count', 'composer-popover', 'attachment-row', 'attach-button',
+    'command-button', 'settings-button', 'settings-modal', 'settings-close', 'settings-close-backdrop',
+    'profile-list', 'profile-label', 'profile-provider', 'profile-base-url', 'profile-model', 'profile-api-key',
+    'profile-id', 'profile-new', 'profile-save', 'workspace-bindings', 'settings-add-workspace',
+    'changes-toggle', 'changes-count', 'composer-popover', 'attachment-row', 'attach-button',
     'tab-context', 'tab-changes', 'drawer-eyebrow', 'drawer-title', 'context-pane', 'changes-pane', 'changes-summary',
     'changes-branch', 'changes-refresh', 'changes-body', 'drawer-changes-count', 'palette-layer', 'palette-backdrop',
     'palette-input', 'palette-icon-use', 'palette-list',
@@ -996,6 +999,122 @@ function renderWorkspaceMenu() {
     await pickWorkspace();
   });
   menu.append(divider, open);
+
+  if (state.workspaces.length > 1) {
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'menu-option';
+    remove.setAttribute('role', 'menuitem');
+    remove.append(icon('i-trash'));
+    const removeCopy = document.createElement('span');
+    removeCopy.className = 'menu-option-copy';
+    const removeStrong = document.createElement('strong');
+    removeStrong.textContent = '从列表移除当前工作区';
+    removeCopy.append(removeStrong);
+    remove.append(removeCopy);
+    remove.addEventListener('click', async () => {
+      closeWorkspaceMenu();
+      applyBootstrap(await api.removeWorkspace(state.currentWorkspace));
+    });
+    menu.append(remove);
+  }
+}
+
+function clearProfileForm() {
+  els.profile_id.value = '';
+  els.profile_label.value = '';
+  els.profile_provider.value = '';
+  els.profile_base_url.value = '';
+  els.profile_model.value = '';
+  els.profile_api_key.value = '';
+}
+
+function renderSettings() {
+  const settings = state.settings || { profiles: [], workspaces: [] };
+  els.profile_list.replaceChildren();
+  for (const profile of settings.profiles || []) {
+    const row = document.createElement('div');
+    row.className = 'profile-row';
+    const copy = document.createElement('div');
+    const strong = document.createElement('strong');
+    strong.textContent = profile.label;
+    const small = document.createElement('small');
+    small.textContent = `${profile.model} · ${profile.keyConfigured ? profile.keyHint : '未保存密钥'}${profile.id === settings.activeProfileId ? ' · 当前启用' : ''}`;
+    copy.append(strong, small);
+    const actions = document.createElement('div');
+    const use = document.createElement('button');
+    use.type = 'button';
+    use.className = 'button secondary';
+    use.textContent = '启用';
+    use.addEventListener('click', async () => {
+      applyBootstrap(await api.activateProfile(profile.id));
+      renderSettings();
+    });
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'button secondary';
+    edit.textContent = '编辑';
+    edit.addEventListener('click', () => {
+      els.profile_id.value = profile.id;
+      els.profile_label.value = profile.label;
+      els.profile_provider.value = profile.provider || '';
+      els.profile_base_url.value = profile.baseUrl || '';
+      els.profile_model.value = profile.model || '';
+      els.profile_api_key.value = '';
+    });
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'button secondary';
+    del.textContent = '删除';
+    del.addEventListener('click', async () => {
+      applyBootstrap(await api.deleteProfile(profile.id));
+      renderSettings();
+    });
+    actions.append(use, edit, del);
+    row.append(copy, actions);
+    els.profile_list.append(row);
+  }
+
+  els.workspace_bindings.replaceChildren();
+  for (const workspace of state.workspaces) {
+    const row = document.createElement('div');
+    row.className = 'profile-row';
+    const copy = document.createElement('div');
+    const strong = document.createElement('strong');
+    strong.textContent = workspace.name;
+    const small = document.createElement('small');
+    small.textContent = workspace.path;
+    copy.append(strong, small);
+    const select = document.createElement('select');
+    const fallback = document.createElement('option');
+    fallback.value = '';
+    fallback.textContent = '跟随当前启用档案';
+    select.append(fallback);
+    const bound = (settings.workspaces || []).find((item) => item.path === workspace.path);
+    for (const profile of settings.profiles || []) {
+      const option = document.createElement('option');
+      option.value = profile.id;
+      option.textContent = profile.label;
+      select.append(option);
+    }
+    select.value = bound && bound.profileId ? bound.profileId : '';
+    select.addEventListener('change', async () => {
+      applyBootstrap(await api.bindWorkspaceProfile({ workspace: workspace.path, profileId: select.value }));
+      renderSettings();
+    });
+    row.append(copy, select);
+    els.workspace_bindings.append(row);
+  }
+}
+
+function openSettings() {
+  renderSettings();
+  els.settings_modal.hidden = false;
+}
+
+function closeSettings() {
+  els.settings_modal.hidden = true;
+  els.profile_api_key.value = '';
 }
 
 function renderModeMenu() {
@@ -2167,6 +2286,7 @@ function newThread() {
 function applyBootstrap(data) {
   state.currentWorkspace = data.currentWorkspace;
   state.workspaces = data.workspaces;
+  state.settings = data.settings || { profiles: [], workspaces: [] };
   state.sessions = data.sessions;
   state.entities = Array.isArray(data.entities) ? data.entities : [];
   state.attachments = [];
@@ -2466,6 +2586,31 @@ function attachEvents() {
     els.mode_menu.hidden = !willOpen;
     els.mode_button.setAttribute('aria-expanded', String(willOpen));
   });
+  els.settings_button.addEventListener('click', openSettings);
+  els.settings_close.addEventListener('click', closeSettings);
+  els.settings_close_backdrop.addEventListener('click', closeSettings);
+  els.profile_new.addEventListener('click', clearProfileForm);
+  els.settings_add_workspace.addEventListener('click', async () => {
+    await pickWorkspace();
+    renderSettings();
+  });
+  els.profile_save.addEventListener('click', async () => {
+    try {
+      applyBootstrap(await api.saveProfile({
+        id: els.profile_id.value,
+        label: els.profile_label.value,
+        provider: els.profile_provider.value,
+        baseUrl: els.profile_base_url.value,
+        model: els.profile_model.value,
+        apiKey: els.profile_api_key.value,
+      }));
+      clearProfileForm();
+      renderSettings();
+      toast('档案已保存');
+    } catch (error) {
+      toast(cleanErrorMessage(error));
+    }
+  });
   els.command_button.addEventListener('click', () => openPalette('commands'));
   els.changes_toggle.addEventListener('click', () => {
     const isOpen = els.context_drawer.classList.contains('open') && state.drawerTab === 'changes';
@@ -2565,7 +2710,8 @@ function attachEvents() {
   });
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
-      if (!els.delete_modal.hidden) closeDeleteModal();
+      if (!els.settings_modal.hidden) closeSettings();
+      else if (!els.delete_modal.hidden) closeDeleteModal();
       else if (!els.palette_layer.hidden) closePalette();
       else if (state.mention) closeMention();
       else if (els.context_drawer.classList.contains('open')) setContextOpen(false);

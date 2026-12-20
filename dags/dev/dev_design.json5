@@ -1,0 +1,48 @@
+{
+  name: "dev_design",
+  description: "Read confirmed requirements and repository status, then write cases/design.md and cases/tasks.md as separate texts.",
+  when: [
+    "cases/requirements.md is ready and needs a design plus a task list",
+    "Need the change grounded in the current repository before coding",
+  ],
+  when_not: [
+    "Requirements are still only in cases/intake.md",
+    "Implementation has already started and only tests remain",
+  ],
+  tags: ["dev", "design", "text"],
+  requires: ["read_file", "write_file", "git_status_short", "list_dir"],
+  outcome: "cases/design.md and cases/tasks.md replaced with different texts",
+  steps: [
+    { id: "req", type: "tool", tool: "read_file", args: { path: "cases/requirements.md" } },
+    { id: "status", type: "tool", tool: "git_status_short", args: {}, depends_on: ["req"] },
+    { id: "root", type: "tool", tool: "list_dir", args: { path: "." }, depends_on: ["status"] },
+    {
+      id: "design",
+      type: "llm",
+      tools: "on",
+      prompt: "你在做研发设计，不要改业务代码，也不要写任务清单。可以阅读仓库文件。根据需求、git 状态和根目录列表，用中文只写设计：方案、拟修改或新增的文件、风险、测试办法。需求：{{steps.req}} 状态：{{steps.status}} 根目录：{{steps.root}}",
+      depends_on: ["root"],
+    },
+    {
+      id: "save_design",
+      type: "tool",
+      tool: "write_file",
+      args: { path: "cases/design.md", content: "# 设计\n\n{{steps.design}}\n" },
+      depends_on: ["design"],
+    },
+    {
+      id: "tasks",
+      type: "llm",
+      tools: "off",
+      prompt: "根据下面的设计，用中文只写任务清单。每行一个可执行任务，按实施顺序编号。不要重复设计正文。设计：{{steps.design}}",
+      depends_on: ["save_design"],
+    },
+    {
+      id: "save_tasks",
+      type: "tool",
+      tool: "write_file",
+      args: { path: "cases/tasks.md", content: "# 任务\n\n{{steps.tasks}}\n" },
+      depends_on: ["tasks"],
+    },
+  ],
+}

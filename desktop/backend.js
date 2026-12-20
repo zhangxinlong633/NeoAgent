@@ -288,6 +288,16 @@ class NeoBackend {
     this.version = options.version || '0.1.0';
     this.processes = new Map();
     this.fileCache = new Map();
+    this.profileEnv = null;
+  }
+
+  setProfileEnv(resolver) {
+    this.profileEnv = typeof resolver === 'function' ? resolver : null;
+  }
+
+  runEnv(workspace) {
+    const extra = this.profileEnv ? this.profileEnv(workspace) || {} : {};
+    return { ...this.env, ...extra, NEO_HOME: this.env.NEO_HOME || this.repoRoot };
   }
 
   runtimeSummary(workspace) {
@@ -304,7 +314,7 @@ class NeoBackend {
       ready: binaryReady && configReady,
       binary: { ready: binaryReady, path: this.neoPath },
       config: { ready: configReady, path: this.configPath },
-      model: modelSummary(this.configPath, this.env),
+      model: modelSummary(this.configPath, this.runEnv(ws)),
       workspace: {
         path: ws,
         name: path.basename(ws) || ws,
@@ -363,7 +373,11 @@ class NeoBackend {
       const messages = Array.isArray(doc.messages)
         ? doc.messages
             .filter((item) => item && (item.role === 'user' || item.role === 'assistant'))
-            .map((item) => ({ role: item.role, content: String(item.content || '') }))
+            .map((item) => ({
+              role: item.role,
+              // 会话文件里附带的工具摘要只给下一轮模型看，界面仍显示原来的回复。
+              content: String(item.content || '').replace(/\n\n\[tool results from this turn\]\n[\s\S]*$/, ''),
+            }))
         : [];
       return { id, messages };
     } catch (error) {
@@ -553,7 +567,7 @@ class NeoBackend {
       try {
         child = this.spawnImpl(this.neoPath, args, {
           cwd: workspace,
-          env: { ...this.env, NEO_HOME: this.env.NEO_HOME || this.repoRoot },
+          env: this.runEnv(workspace),
           detached: process.platform !== 'win32',
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],

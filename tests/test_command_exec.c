@@ -76,6 +76,33 @@ int main(void) {
   free(out);
   out = NULL;
 
+  /* 非零退出必须带 EXIT: 前缀；多跑几次，防止管道 EOF 抢在 waitpid 之前把失败当成 0。 */
+  {
+    tool_command_t fail_cmd;
+    char *argv_fail[2];
+    int i;
+    memset(&fail_cmd, 0, sizeof(fail_cmd));
+    fail_cmd.name = (char *)"exit_7";
+    argv_fail[0] = (char *)"./tests/fixtures/bin/exit_7.sh";
+    argv_fail[1] = NULL;
+    fail_cmd.argv = argv_fail;
+    fail_cmd.argv_count = 1;
+    fail_cmd.timeout_sec = 5;
+    fail_cmd.max_output_bytes = 256;
+    fail_cmd.pass_args = 1;
+    for (i = 0; i < 40; i++) {
+      rc = command_tool_run(&c, root_real, &fail_cmd, "{}", &out, &out_len, 0);
+      if (rc != 0 || !out || strncmp(out, "EXIT:7\n", 7) != 0) {
+        fprintf(stderr, "expected EXIT:7 on try %d, rc=%d out=%s\n", i, rc, out ? out : "(null)");
+        free(out);
+        config_free(&c);
+        return 1;
+      }
+      free(out);
+      out = NULL;
+    }
+  }
+
   /* 矩阵默认 timeout 30，override=1 应墙钟杀掉 sleep 5 */
   {
     tool_command_t slow;

@@ -1,0 +1,34 @@
+{
+  name: "todo_write",
+  description: "Replace the current task list. Each item has id, content, and status pending|in_progress|completed|cancelled.",
+  when: [
+    "A coding task has several steps and progress should be tracked",
+    "A step just started or finished and the list must be updated",
+  ],
+  when_not: ["A single trivial edit that does not need a task list"],
+  tags: ["todo", "plan", "code"],
+  outcome: "ok items=N, or ERROR.",
+  argv: ["./scripts/tools/todo_store.py", "write"],
+  timeout_sec: 5,
+  max_output_bytes: 1024,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      items: {
+        type: "array",
+        description: "Full replacement list, at most 40 items",
+        items: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            content: { type: "string" },
+            status: { type: "string" },
+          },
+          required: ["id", "content", "status"],
+        },
+      },
+    },
+    required: ["items"],
+  },
+}

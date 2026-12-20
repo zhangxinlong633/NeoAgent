@@ -5,6 +5,7 @@ const path = require('node:path');
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, nativeTheme } = require('electron');
 const { NeoBackend, assertSessionId, normalizeWorkspace } = require('./backend');
 const { EntityRuntime } = require('./entities');
+const { ProfileStore } = require('./settings');
 
 const APP_NAME = 'Neo';
 const STATE_VERSION = 1;
@@ -17,6 +18,7 @@ let backend = null;
 let entityRuntime = null;
 let stateFile = '';
 let state = null;
+let profiles = null;
 
 function fileExists(pathname) {
   try {
@@ -84,6 +86,7 @@ function bootstrapPayload() {
     workspaces: state.workspaces.map((value) => ({ path: value, name: workspaceLabel(value) })),
     sessions: backend.listSessions(workspace),
     entities: entityRuntime ? entityRuntime.list(workspace) : [],
+    settings: profiles ? profiles.publicState(state.workspaces) : { profiles: [], workspaces: [] },
   };
 }
 
@@ -127,6 +130,38 @@ function registerIpc() {
     const selected = allowedWorkspace(workspace);
     state.currentWorkspace = selected;
     saveState();
+    return bootstrapPayload();
+  });
+
+  handle('workspace:remove', (workspace) => {
+    const selected = allowedWorkspace(workspace);
+    if (state.workspaces.length < 2) throw new Error('至少保留一个工作区');
+    state.workspaces = state.workspaces.filter((item) => item !== selected);
+    if (state.currentWorkspace === selected) state.currentWorkspace = state.workspaces[0];
+    profiles.bindWorkspace(selected, '');
+    saveState();
+    return bootstrapPayload();
+  });
+
+  handle('settings:get', () => profiles.publicState(state.workspaces));
+
+  handle('settings:save-profile', (payload) => {
+    profiles.saveProfile(payload || {});
+    return bootstrapPayload();
+  });
+
+  handle('settings:delete-profile', (id) => {
+    profiles.deleteProfile(String(id || ''));
+    return bootstrapPayload();
+  });
+
+  handle('settings:activate-profile', (id) => {
+    profiles.activate(String(id || ''));
+    return bootstrapPayload();
+  });
+
+  handle('settings:bind-workspace', ({ workspace, profileId }) => {
+    profiles.bindWorkspace(allowedWorkspace(workspace), profileId ? String(profileId) : '');
     return bootstrapPayload();
   });
 
@@ -307,11 +342,14 @@ if (!hasLock) {
     nativeTheme.themeSource = 'dark';
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
     backend = new NeoBackend({ repoRoot: path.resolve(__dirname, '..'), version: pkg.version });
+    profiles = new ProfileStore(path.join(app.getPath('userData'), 'desktop-profiles.json'));
+    backend.setProfileEnv((workspace) => profiles.envFor(workspace));
     entityRuntime = new EntityRuntime({
       repoRoot: backend.repoRoot,
       neoPath: backend.neoPath,
       configPath: backend.configPath,
       env: backend.env,
+      profileEnv: (workspace) => profiles.envFor(workspace),
       emit: (event) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('entities:event', event);
       },

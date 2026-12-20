@@ -1,0 +1,37 @@
+{
+  name: "dev_implement",
+  description: "Implement the current design and tasks in the repository, then write a change summary to cases/implement.md.",
+  when: [
+    "cases/design.md and cases/tasks.md are ready and code should be changed",
+    "Need the implementation summary saved as text after editing",
+  ],
+  when_not: [
+    "Design is not written yet",
+    "Only need to rerun tests (use dev_verify)",
+  ],
+  tags: ["dev", "code", "text"],
+  requires: ["read_file", "write_file", "git_diff_stat"],
+  outcome: "Repository updated and cases/implement.md replaced with the change summary",
+  steps: [
+    { id: "design", type: "tool", tool: "read_file", args: { path: "cases/design.md" } },
+    { id: "tasks", type: "tool", tool: "read_file", args: { path: "cases/tasks.md" }, depends_on: ["design"] },
+    {
+      id: "code",
+      type: "llm",
+      tools: "on",
+      prompt: "按下面的设计和任务修改当前仓库。先读相关文件再改。不要提交 git。你的回复会原样写入 cases/implement.md，不要讨论该文件是否已经存在，也不要自己去创建它。用中文列出改了哪些文件、为什么这样改、还没做完的事项。设计：{{steps.design}} 任务：{{steps.tasks}}",
+      depends_on: ["tasks"],
+    },
+    { id: "diff", type: "tool", tool: "git_diff_stat", args: {}, depends_on: ["code"] },
+    {
+      id: "save",
+      type: "tool",
+      tool: "write_file",
+      args: {
+        path: "cases/implement.md",
+        content: "# 实现\n\n{{steps.code}}\n\n## 变更统计\n\n{{steps.diff}}\n",
+      },
+      depends_on: ["diff"],
+    },
+  ],
+}

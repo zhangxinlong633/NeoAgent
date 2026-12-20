@@ -145,6 +145,32 @@ static char *dup_err(const char *msg) {
   return p;
 }
 
+/* 非阻塞读尽管道当前可读字节，写入 buf，总量不超过 max_out。不把 EOF 当成进程已退出。 */
+static void drain_pipe_nb(int fd, char **buf, size_t *cap, size_t *len, int max_out) {
+  for (;;) {
+    char tmp[4096];
+    ssize_t nread = read(fd, tmp, sizeof(tmp));
+    size_t room;
+    size_t take;
+    if (nread <= 0) break;
+    room = (size_t)max_out > *len ? (size_t)max_out - *len : 0;
+    take = (size_t)nread < room ? (size_t)nread : room;
+    if (take == 0) break;
+    if (*len + take + 1 > *cap) {
+      size_t ncap = (*cap) * 2;
+      char *nb;
+      while (ncap < *len + take + 1) ncap *= 2;
+      nb = realloc(*buf, ncap);
+      if (!nb) break;
+      *buf = nb;
+      *cap = ncap;
+    }
+    memcpy(*buf + *len, tmp, take);
+    *len += take;
+    (*buf)[*len] = '\0';
+  }
+}
+
 int command_tool_run(const agent_config_t *conf, const char *root_real, const tool_command_t *cmd,
                      const char *args_json, char **out_text, size_t *out_len,
                      int timeout_override_sec) {
@@ -275,75 +301,71 @@ int command_tool_run(const agent_config_t *conf, const char *root_real, const to
     }
     buf[0] = '\0';
     fcntl(pipe_out[0], F_SETFL, O_NONBLOCK);
-    while (!done) {
-      fd_set rfds;
-      struct timeval tv;
-      int sel;
-      FD_ZERO(&rfds);
-      FD_SET(pipe_out[0], &rfds);
-      tv.tv_sec = 0;
-      tv.tv_usec = 200000; /* 200ms */
-      sel = select(pipe_out[0] + 1, &rfds, NULL, NULL, &tv);
-      if (sel > 0 && FD_ISSET(pipe_out[0], &rfds)) {
-        char tmp[4096];
-        nread = read(pipe_out[0], tmp, sizeof(tmp));
-        if (nread > 0) {
-          size_t room = (size_t)max_out > len ? (size_t)max_out - len : 0;
-          size_t take = (size_t)nread < room ? (size_t)nread : room;
-          if (take > 0) {
-            if (len + take + 1 > cap) {
-              size_t ncap = cap * 2;
-              char *nb;
-              while (ncap < len + take + 1) ncap *= 2;
-              nb = realloc(buf, ncap);
-              if (!nb) break;
-              buf = nb;
-              cap = ncap;
-            }
-            memcpy(buf + len, tmp, take);
-            len += take;
-            buf[len] = '\0';
-          }
-        } else if (nread == 0) {
-          done = 1;
-        }
-      }
-      {
-        pid_t w = waitpid(pid, &status, WNOHANG);
-        if (w == pid) {
-          /* drain remaining */
-          for (;;) {
+    {
+      int eof = 0;
+      int reaped = 0;
+      while (!done) {
+        if (!eof) {
+          fd_set rfds;
+          struct timeval tv;
+          int sel;
+          FD_ZERO(&rfds);
+          FD_SET(pipe_out[0], &rfds);
+          tv.tv_sec = 0;
+          tv.tv_usec = 200000; /* 200ms */
+          sel = select(pipe_out[0] + 1, &rfds, NULL, NULL, &tv);
+          if (sel > 0 && FD_ISSET(pipe_out[0], &rfds)) {
             char tmp[4096];
             nread = read(pipe_out[0], tmp, sizeof(tmp));
-            if (nread <= 0) break;
-            {
+            if (nread > 0) {
               size_t room = (size_t)max_out > len ? (size_t)max_out - len : 0;
               size_t take = (size_t)nread < room ? (size_t)nread : room;
-              if (take == 0) break;
-              if (len + take + 1 > cap) {
-                size_t ncap = cap * 2;
-                char *nb;
-                while (ncap < len + take + 1) ncap *= 2;
-                nb = realloc(buf, ncap);
-                if (!nb) break;
-                buf = nb;
-                cap = ncap;
+              if (take > 0) {
+                if (len + take + 1 > cap) {
+                  size_t ncap = cap * 2;
+                  char *nb;
+                  while (ncap < len + take + 1) ncap *= 2;
+                  nb = realloc(buf, ncap);
+                  if (!nb) break;
+                  buf = nb;
+                  cap = ncap;
+                }
+                memcpy(buf + len, tmp, take);
+                len += take;
+                buf[len] = '\0';
               }
-              memcpy(buf + len, tmp, take);
-              len += take;
-              buf[len] = '\0';
+            } else if (nread == 0) {
+              /* 管道 EOF 只说明 stdout 已关，退出码仍须 waitpid 取得。 */
+              eof = 1;
             }
           }
-          done = 1;
         } else {
-          elapsed += 200;
-          if (elapsed >= timeout_sec * 1000) {
-            kill(pid, SIGKILL);
-            waitpid(pid, &status, 0);
-            timed_out = 1;
+          struct timeval tv;
+          tv.tv_sec = 0;
+          tv.tv_usec = 200000;
+          select(0, NULL, NULL, NULL, &tv);
+        }
+        {
+          pid_t w = waitpid(pid, &status, WNOHANG);
+          if (w == pid) {
+            drain_pipe_nb(pipe_out[0], &buf, &cap, &len, max_out);
+            reaped = 1;
             done = 1;
+          } else {
+            elapsed += 200;
+            if (elapsed >= timeout_sec * 1000) {
+              kill(pid, SIGKILL);
+              waitpid(pid, &status, 0);
+              timed_out = 1;
+              done = 1;
+            }
           }
         }
+      }
+      /* 循环因超时以外的原因结束时，仍要收到真实退出状态，避免把失败当成 0。 */
+      if (!reaped && !timed_out) {
+        waitpid(pid, &status, 0);
+        drain_pipe_nb(pipe_out[0], &buf, &cap, &len, max_out);
       }
     }
     close(pipe_out[0]);

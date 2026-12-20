@@ -1,0 +1,25 @@
+{
+  name: "file_sha256",
+  description: "Compute the SHA-256 hex digest of one file under the workspace root.",
+  when: [
+    "Need to check whether a file changed, or report a file fingerprint",
+    "User asks for a checksum or hash of a specific file",
+  ],
+  when_not: [
+    "Need the file contents (use read_file)",
+    "Need a hash of text that is not stored in a file",
+  ],
+  tags: ["hash", "read", "local"],
+  outcome: "64 lowercase hex characters, or ERROR.",
+  argv: ["./scripts/tools/file_sha256.py"],
+  timeout_sec: 10,
+  max_output_bytes: 256,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "Relative file path under the workspace root" },
+    },
+    required: ["path"],
+  },
+}

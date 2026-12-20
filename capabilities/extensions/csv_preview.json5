@@ -1,0 +1,26 @@
+{
+  name: "csv_preview",
+  description: "Preview a CSV file in the workspace: header plus the first data rows, tab-separated.",
+  when: [
+    "Need a quick look at a CSV without reading the whole file",
+    "User asks what columns or sample rows a spreadsheet export contains",
+  ],
+  when_not: [
+    "Need every row of a large CSV",
+    "The file is xlsx (use read_document)",
+  ],
+  tags: ["csv", "read", "extension"],
+  outcome: "Tab-separated preview lines, or ERROR.",
+  argv: ["./scripts/tools/csv_preview.py"],
+  timeout_sec: 5,
+  max_output_bytes: 8192,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "Relative CSV path under the workspace root" },
+      rows: { type: "integer", description: "How many data rows to show, 1 to 20. Default 5." },
+    },
+    required: ["path"],
+  },
+}

@@ -1,0 +1,16 @@
+{
+  name: "todo_read",
+  description: "Read the current task list stored in .neo/todos.json.",
+  when: [
+    "Need to recall which coding tasks are pending, in progress, or done",
+    "Resuming a multi-step change",
+  ],
+  when_not: ["The user only asked a one-step question"],
+  tags: ["todo", "plan", "code"],
+  outcome: "One task per line: status, id, content.",
+  argv: ["./scripts/tools/todo_store.py", "read"],
+  timeout_sec: 5,
+  max_output_bytes: 8192,
+  pass_args: "env",
+  parameters: { type: "object", properties: {} },
+}

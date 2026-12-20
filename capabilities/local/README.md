@@ -5,6 +5,14 @@
 | 文件 | 能力名 | 说明 |
 |------|--------|------|
 | `date_iso.json5` | `date_iso` | UTC ISO-8601 时间戳 |
+| `calc.json5` | `calc` | 四则运算与括号，不执行代码 |
+| `json_query.json5` | `json_query` | 读取工作区 JSON 文件中的一个字段 |
+| `file_sha256.json5` | `file_sha256` | 计算工作区文件的 SHA-256 |
+| `run_pytest.json5` | `run_pytest` | 在工作区内运行 pytest，不开放任意命令 |
+| `run_make.json5` | `run_make` | 运行一个 make 目标，不接受额外参数；可选 `report` 在失败时也写入日志 |
+| `apply_diff.json5` | `apply_diff` | 应用 unified diff；任一 hunk 失败则不改文件 |
+| `todo_read.json5` | `todo_read` | 读取 `.neo/todos.json` 任务清单 |
+| `todo_write.json5` | `todo_write` | 整表替换任务清单 |
 | `uname_info.json5` | `uname_info` | `uname -a` |
 | `pwd_print.json5` | `pwd_print` | 沙箱 cwd（`capability_matrix.root`） |
 | `weather_wttr.json5` | `weather_wttr` | 经 `scripts/tools/weather-wttr.sh` 查询 wttr.in 当前天气 |

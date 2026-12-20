@@ -1292,6 +1292,11 @@ void config_apply_env(agent_config_t *c) {
     free(c->model.name);
     c->model.name = dup_str(v);
   }
+  v = getenv("NEO_BASE_URL");
+  if (v && v[0]) {
+    free(c->model.base_url);
+    c->model.base_url = dup_str(v);
+  }
   v = getenv("NEO_API_KEY");
   if (v && v[0]) {
     free(c->model.api_key);

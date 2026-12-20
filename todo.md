@@ -14,6 +14,29 @@
 - [x] 文档与测试：`docs/tool.md`、配置示例、能力矩阵单测、`make test`。
 - [ ] 本机实测 `web_search`：当前环境解析 `html.duckduckgo.com` 超时，搜索请求没有拿到结果页。
 
+## 常用与扩展能力
+
+- [x] 默认装载：`calc`、`json_query`、`file_sha256`、`git_diff_stat`。
+- [x] 扩展包 `capabilities/extensions/`：`csv_preview`、`text_diff`。默认不装载，把 `extensions` 加入 `manifest.load` 后重启即可。
+
+## Coding agent 缺口
+
+已有读、改、补丁、检索和结构大纲。还缺不打开 shell 也能完成的文件操作和验证：
+
+- [x] `delete_file` / `copy_file` / `move_file`：只在工作区内操作普通文件，目标已存在则失败。
+- [x] `git_diff`：输出指定路径或整个仓库的补丁，不只是统计。
+- [x] `run_pytest`：只跑工作区内的相对测试路径，不开放任意命令。
+- [x] 文档与测试。
+
+不做全仓索引，也不做多文件补丁界面。`shell_enabled` 仍默认关闭。
+
+## 编码助手方向
+
+- [x] `find_symbol` / `find_references`：按符号找定义和整词引用。
+- [x] `apply_diff`：应用 unified diff，失败则不改文件。
+- [x] `todo_read` / `todo_write`：多步任务清单。
+- [x] `git_blame`、`run_make`：看行归属，并运行一个 make 目标。
+
 ## 明确不做
 
 - 不为演示默认打开 `shell_enabled`。

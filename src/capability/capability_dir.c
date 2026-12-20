@@ -35,7 +35,8 @@ static int name_reserved(const char *name) {
   static const char *r[] = {"read_file", "write_file", "append_file", "list_dir", "http_get",
                             "grep",      "run_command", "stat",        "mkdir",    "propose_capability",
                             "memory_add", "universal_consult", "read_document", "web_search",
-                            "web_fetch", NULL};
+                            "web_fetch", "delete_file", "copy_file", "move_file",
+                            "find_symbol", "find_references", NULL};
   int i;
   for (i = 0; r[i]; i++)
     if (name && strcmp(name, r[i]) == 0) return 1;

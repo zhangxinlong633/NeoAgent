@@ -1,0 +1,25 @@
+{
+  name: "run_pytest",
+  description: "Run pytest on a relative path inside the workspace and return the output plus exit code. Does not accept arbitrary shell.",
+  when: [
+    "Need to verify a code change with the project's pytest suite or one test file",
+    "A bug fix should be checked by running the failing test",
+  ],
+  when_not: [
+    "The project does not use pytest",
+    "Need to run an arbitrary command (that requires shell_enabled and run_command)",
+  ],
+  tags: ["test", "python", "code"],
+  outcome: "pytest output and exit_code.",
+  argv: ["./scripts/tools/run_pytest.py"],
+  timeout_sec: 130,
+  max_output_bytes: 16384,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "Relative test file or directory. Default ." },
+      keyword: { type: "string", description: "Optional pytest -k expression" },
+    },
+  },
+}

@@ -1,0 +1,24 @@
+{
+  name: "git_diff",
+  description: "Show the patch of workspace changes relative to HEAD. Optional path limits the diff to one file or directory.",
+  when: [
+    "Need the actual code diff, not just a list of changed files",
+    "Checking what an edit changed before summarizing or continuing",
+  ],
+  when_not: [
+    "Only need the change summary (use git_diff_stat)",
+    "The workspace is not a git repository",
+  ],
+  tags: ["git", "vcs", "read", "code"],
+  outcome: "Unified diff text, or 'no changes'.",
+  argv: ["./scripts/tools/git_diff.py"],
+  timeout_sec: 20,
+  max_output_bytes: 65536,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "Optional relative file or directory. Omit for the whole repository." },
+    },
+  },
+}

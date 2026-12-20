@@ -106,6 +106,9 @@
             <span class="engine-dot"></span>
             <span id="engine-label">连接中</span>
           </div>
+          <button class="icon-button" id="settings-button" type="button" aria-label="打开设置" title="模型与工作区设置">
+            <svg class="icon"><use href="#i-shield"></use></svg>
+          </button>
           <button class="icon-button" id="command-button" type="button" aria-label="打开命令面板" title="命令面板 ⌘⇧P">
             <svg class="icon"><use href="#i-command"></use></svg>
           </button>
@@ -261,6 +264,39 @@
       <div class="modal-actions">
         <button class="button secondary" id="delete-cancel" type="button">取消</button>
         <button class="button danger" id="delete-confirm" type="button">删除会话</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-layer" id="settings-modal" hidden>
+    <div class="modal-backdrop" id="settings-close-backdrop"></div>
+    <div class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <h2 id="settings-title">设置</h2>
+      <p class="settings-note">可保存多套模型档案。密钥只留在本机，界面再次打开时不会回填原文。</p>
+      <div class="settings-grid">
+        <section>
+          <h3>模型档案</h3>
+          <div id="profile-list" class="profile-list"></div>
+          <label>名称<input id="profile-label" type="text" maxlength="40" placeholder="例如 DeepSeek"></label>
+          <label>提供方<input id="profile-provider" type="text" maxlength="40" placeholder="deepseek"></label>
+          <label>Base URL<input id="profile-base-url" type="text" maxlength="300" placeholder="https://api.deepseek.com/v1"></label>
+          <label>模型名<input id="profile-model" type="text" maxlength="120" placeholder="deepseek-chat"></label>
+          <label>API Key<input id="profile-api-key" type="password" maxlength="300" placeholder="留空则保留已保存的密钥" autocomplete="off"></label>
+          <input id="profile-id" type="hidden">
+          <div class="modal-actions">
+            <button class="button secondary" id="profile-new" type="button">新建</button>
+            <button class="button" id="profile-save" type="button">保存档案</button>
+          </div>
+        </section>
+        <section>
+          <h3>工作区</h3>
+          <p class="settings-note">每个工作区可以绑定一套档案。未绑定的工作区使用当前启用的档案。</p>
+          <div id="workspace-bindings" class="profile-list"></div>
+          <button class="button secondary" id="settings-add-workspace" type="button">添加工作区</button>
+        </section>
+      </div>
+      <div class="modal-actions">
+        <button class="button secondary" id="settings-close" type="button">关闭</button>
       </div>
     </div>
   </div>

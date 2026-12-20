@@ -12,5 +12,16 @@
 | `cc_build_run.sh` | 编译并运行工作区内 `.c` 源文件（供 `cc_build_run`） |
 | `stock_brief.sh` | 查 A 股指数或 6 位代码的最近公开报价（供 `stock_brief`，不预测价格） |
 | `gen-unix-pack.py` | 重新生成 `capabilities/unix/` 定义与 `CATALOG.md` |
+| `calc.py` | 安全四则运算（供 `calc`） |
+| `json_query.py` | 读取 JSON 字段（供 `json_query`） |
+| `file_sha256.py` | 计算文件 SHA-256（供 `file_sha256`） |
+| `csv_preview.py` | 预览 CSV（供扩展能力 `csv_preview`） |
+| `text_diff.py` | 比较两个文本文件（供扩展能力 `text_diff`） |
+| `git_diff.py` | 输出相对 HEAD 的补丁（供 `git_diff`） |
+| `run_pytest.py` | 运行工作区内的 pytest（供 `run_pytest`） |
+| `run_make.py` | 运行一个 make 目标（供 `run_make`）；可选 `report` 在失败时也写入日志 |
+| `apply_diff.py` | 应用 unified diff（供 `apply_diff`） |
+| `todo_store.py` | 读写 `.neo/todos.json`（供 `todo_read` / `todo_write`） |
+| `git_blame.py` | 查看文件 blame（供 `git_blame`） |
 
 用于演示与本地试验；生产部署应改为受控可执行文件，并遵守路径沙箱与 Policy。

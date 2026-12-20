@@ -18,6 +18,7 @@ Planner（`neo plan` / `neo run`）生成 catalog（含 `when` / `when_not` / `r
 |--------------------------|------------|--------------|
 | 基础层：复杂任务稳定执行 | `baseline/` | 是 |
 | 基础层：工作区旁路助手 | `workspace/` | 是 |
+| 基础层：研发文本流 | `dev/` | 是 |
 | 行业层：边缘自治 / 联锁 | `edge/` | 否（预留） |
 | 未来层：Agent-as-OS 等 | 非现行交付 | — |
 
@@ -27,6 +28,7 @@ Planner（`neo plan` / `neo run`）生成 catalog（含 `when` / `when_not` / `r
 |--------|------|
 | `baseline/` | 多步 tool→LLM 稳定编排示范 |
 | `workspace/` | 仓库旁路：读览、搜索、备忘；`workspace_brief` 写结构简报，`host_snapshot` / `ship_check` 写交接事实与备忘到 `.neo/cases/` |
+| `dev/` | 研发阶段图：需求、设计、实现、验证，结论写到 `cases/` 文本 |
 | `edge/` | 边缘 / 工业联锁图预留；**不**列入 `load` |
 | `proposed/` | 草稿区；当前默认不加载 |
 

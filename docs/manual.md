@@ -91,7 +91,7 @@ make gui
 2. **规划** — 调用 `neo plan`，只生成并校验 DAG；
 3. **执行** — 调用 `neo run`，优先运行同名 DAG，否则规划后执行。
 
-工作区可通过左下角切换。子进程以该目录为当前目录，Configuration 默认仍取本仓库的 `config/config.json5`；桌面层不读取 API Key，也不另行维护能力表。规划与执行结果不写入聊天会话。桌面端约定、环境变量和测试命令见 [`../desktop/README.md`](../desktop/README.md)。
+工作区可通过左下角切换、添加或移除，并可同时保留多个。设置页可保存多套模型档案（base_url、模型名、API Key），并给每个工作区绑定一套档案。密钥只存在本机，界面不回填原文。子进程以当前工作区为目录，Configuration 默认仍取本仓库的 `config/config.json5`；桌面层不另行维护能力表。规划与执行结果不写入聊天会话。桌面端约定、环境变量和测试命令见 [`../desktop/README.md`](../desktop/README.md)。
 
 输入框支持 `@` 搜索并引用工作区文件，回形针可选择原生附件；`/` 可调用 `/plan`、`/run`、`/new`、`/files`、`/changes` 等快捷命令。`CmdOrCtrl+Shift+P` 打开命令面板，`CmdOrCtrl+P` 快速打开文件，`CmdOrCtrl+Shift+G` 在当前窗口右侧查看 Git 改动与 unified diff。文件搜索与附件都限制在当前工作区内，Git 面板只做只读查询。
 

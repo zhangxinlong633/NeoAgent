@@ -1320,6 +1320,116 @@ static int tool_append_file(const agent_config_t *conf, const char *root_real, c
   return neo_buf_append(result, "ok", 0);
 }
 
+static int resolve_file_arg(const char *root_real, const char *args_json, const char *key,
+                            char *rel, size_t rel_cap, char *full, size_t full_cap, NeoBuf *result) {
+  if (extract_string_field(args_json, key, rel, rel_cap) != 0) {
+    neo_buf_append(result, "ERROR: missing ", 0);
+    neo_buf_append(result, key, 0);
+    return -1;
+  }
+  if (resolve_under_root(root_real, rel, full, full_cap) != 0) {
+    append_path_denied(result, root_real, rel);
+    return -1;
+  }
+  return 0;
+}
+
+static int tool_delete_file(const agent_config_t *conf, const char *root_real, const char *args_json,
+                            NeoBuf *result) {
+  char rel[PATH_MAX], full[PATH_MAX];
+  struct stat st;
+  (void)conf;
+  if (resolve_file_arg(root_real, args_json, "path", rel, sizeof(rel), full, sizeof(full), result) != 0)
+    return 0;
+  if (stat(full, &st) != 0 || !S_ISREG(st.st_mode))
+    return neo_buf_append(result, "ERROR: delete_file only removes a regular file", 0);
+  if (unlink(full) != 0) {
+    neo_buf_append(result, "ERROR: delete failed: ", 0);
+    neo_json_escape(strerror(errno), result);
+    return 0;
+  }
+  return neo_buf_append(result, "ok", 0);
+}
+
+static int copy_regular_file(const char *src, const char *dst) {
+  FILE *in = fopen(src, "rb");
+  FILE *out;
+  char buf[8192];
+  size_t n;
+  if (!in) return -1;
+  out = fopen(dst, "wb");
+  if (!out) {
+    fclose(in);
+    return -1;
+  }
+  while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+    if (fwrite(buf, 1, n, out) != n) {
+      fclose(in);
+      fclose(out);
+      unlink(dst);
+      return -1;
+    }
+  }
+  fclose(in);
+  if (fclose(out) != 0) {
+    unlink(dst);
+    return -1;
+  }
+  return 0;
+}
+
+static int tool_copy_or_move(const char *root_real, const char *args_json, NeoBuf *result, int move) {
+  char src_rel[PATH_MAX], dst_rel[PATH_MAX], src[PATH_MAX], dst[PATH_MAX];
+  struct stat st;
+  if (resolve_file_arg(root_real, args_json, "source", src_rel, sizeof(src_rel), src, sizeof(src), result) != 0)
+    return 0;
+  /* 目标可以尚不存在：resolve_under_root 要求父目录已在 root 下。 */
+  if (extract_string_field(args_json, "dest", dst_rel, sizeof(dst_rel)) != 0)
+    return neo_buf_append(result, "ERROR: missing dest", 0);
+  if (path_is_safe_rel(dst_rel)) {
+    char parent[PATH_MAX];
+    size_t i, slash = 0;
+    char err[128];
+    memcpy(parent, dst_rel, strlen(dst_rel) + 1);
+    for (i = 0; parent[i]; i++)
+      if (parent[i] == '/') slash = i;
+    if (slash > 0) {
+      parent[slash] = '\0';
+      (void)mkdir_p_under_root(root_real, parent, err, sizeof(err));
+    }
+  }
+  if (resolve_under_root(root_real, dst_rel, dst, sizeof(dst)) != 0) {
+    append_path_denied(result, root_real, dst_rel);
+    return 0;
+  }
+  if (stat(src, &st) != 0 || !S_ISREG(st.st_mode))
+    return neo_buf_append(result, "ERROR: source must be a regular file", 0);
+  if (stat(dst, &st) == 0)
+    return neo_buf_append(result, "ERROR: dest already exists", 0);
+  if (move) {
+    if (rename(src, dst) != 0) {
+      neo_buf_append(result, "ERROR: move failed: ", 0);
+      neo_json_escape(strerror(errno), result);
+      return 0;
+    }
+  } else if (copy_regular_file(src, dst) != 0) {
+    return neo_buf_append(result, "ERROR: copy failed", 0);
+  }
+  return neo_buf_append(result, "ok", 0);
+}
+
+static int tool_copy_file(const agent_config_t *conf, const char *root_real, const char *args_json,
+                          NeoBuf *result) {
+  (void)conf;
+  return tool_copy_or_move(root_real, args_json, result, 0);
+}
+
+static int tool_move_file(const agent_config_t *conf, const char *root_real, const char *args_json,
+                          NeoBuf *result) {
+  (void)conf;
+  return tool_copy_or_move(root_real, args_json, result, 1);
+}
+
 #if defined(__APPLE__) || defined(__linux__)
 static int tool_stat_path(const agent_config_t *conf, const char *root_real, const char *args_json,
                           NeoBuf *result) {
@@ -2367,6 +2477,147 @@ static int outline_walk(const char *root_real, const char *rel, const char *glob
 }
 #endif
 
+static int symbol_name_ok(const char *name) {
+  size_t i;
+  if (!name || !name[0]) return 0;
+  if (!((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z') || name[0] == '_'))
+    return 0;
+  for (i = 1; name[i]; i++) {
+    char c = name[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'))
+      return 0;
+  }
+  return 1;
+}
+
+static int word_at(const char *line, const char *name, const char **at) {
+  size_t n = strlen(name);
+  const char *p = line;
+  while ((p = strstr(p, name)) != NULL) {
+    int left_ok = (p == line) || !((p[-1] >= 'A' && p[-1] <= 'Z') || (p[-1] >= 'a' && p[-1] <= 'z') ||
+                                   (p[-1] >= '0' && p[-1] <= '9') || p[-1] == '_');
+    char r = p[n];
+    int right_ok = !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_');
+    if (left_ok && right_ok) {
+      if (at) *at = p;
+      return 1;
+    }
+    p += n;
+  }
+  return 0;
+}
+
+/* 启发式判断这一行是不是定义。不是语法分析，漏报时模型仍可用 grep。 */
+static int line_looks_like_def(const char *line, const char *name) {
+  const char *p = line;
+  const char *hit = NULL;
+  while (*p == ' ' || *p == '\t') p++;
+  if (!word_at(line, name, &hit)) return 0;
+  if (strncmp(p, "def ", 4) == 0 || strncmp(p, "class ", 6) == 0 || strncmp(p, "function ", 9) == 0 ||
+      strncmp(p, "#define ", 8) == 0 || strncmp(p, "func ", 5) == 0)
+    return 1;
+  if (strstr(p, "function ") && hit > p) return 1;
+  /* C/JS 风格：名字后面紧跟 '('，且这一行不像普通调用语句的唯一形态。 */
+  if (hit[strlen(name)] == '(') return 1;
+  return 0;
+}
+
+static int symbol_scan_file(const char *full, const char *rel, const char *name, int defs_only,
+                            int *left, NeoBuf *result) {
+  FILE *f = fopen(full, "r");
+  char line[4096];
+  long lineno = 0;
+  if (!f) return 0;
+  while (*left > 0 && fgets(line, (int)sizeof(line), f)) {
+    size_t ln = strlen(line);
+    lineno++;
+    if (ln && line[ln - 1] == '\n') line[ln - 1] = '\0';
+    if (defs_only) {
+      if (!line_looks_like_def(line, name)) continue;
+    } else if (!word_at(line, name, NULL)) {
+      continue;
+    }
+    neo_buf_append(result, rel, 0);
+    {
+      char nb[32];
+      snprintf(nb, sizeof(nb), ":%ld:", lineno);
+      neo_buf_append(result, nb, 0);
+    }
+    neo_buf_append(result, line, 0);
+    neo_buf_append(result, "\n", 0);
+    (*left)--;
+  }
+  fclose(f);
+  return 0;
+}
+
+static int symbol_walk(const char *root_real, const char *rel, const char *name, const char *glob,
+                       int defs_only, int *left, int depth, NeoBuf *result) {
+  char full[PATH_MAX];
+  DIR *d;
+  struct dirent *e;
+  struct stat st;
+  if (*left <= 0 || depth > 8) return 0;
+  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) return 0;
+  if (stat(full, &st) != 0) return 0;
+  if (S_ISREG(st.st_mode)) {
+    const char *base = strrchr(rel, '/');
+    base = base ? base + 1 : rel;
+    if (glob && glob[0] && !grep_name_ok(base, glob)) return 0;
+    return symbol_scan_file(full, rel, name, defs_only, left, result);
+  }
+  if (!S_ISDIR(st.st_mode)) return 0;
+  d = opendir(full);
+  if (!d) return 0;
+  while (*left > 0 && (e = readdir(d)) != NULL) {
+    char child[PATH_MAX];
+    if (e->d_name[0] == '.') continue;
+    if (snprintf(child, sizeof(child), "%s/%s", strcmp(rel, ".") == 0 ? "" : rel, e->d_name) >=
+        (int)sizeof(child))
+      continue;
+    if (child[0] == '/') continue;
+    if (symbol_walk(root_real, child[0] ? child : e->d_name, name, glob, defs_only, left, depth + 1,
+                    result) != 0) {
+      closedir(d);
+      return -1;
+    }
+  }
+  closedir(d);
+  return 0;
+}
+
+static int tool_find_symbol_or_refs(const agent_config_t *conf, const char *root_real,
+                                    const char *args_json, NeoBuf *result, int defs_only) {
+  char name[128], path[PATH_MAX], glob[128];
+  long max_hits = 80;
+  int left;
+  (void)conf;
+  if (extract_string_field(args_json, "name", name, sizeof(name)) != 0 || !symbol_name_ok(name))
+    return neo_buf_append(result, "ERROR: name must be a simple identifier", 0);
+  if (extract_string_field(args_json, "path", path, sizeof(path)) != 0 || !path[0])
+    snprintf(path, sizeof(path), ".");
+  if (extract_string_field(args_json, "glob", glob, sizeof(glob)) != 0) glob[0] = '\0';
+  if (extract_int_field_opt(args_json, "max", &max_hits) != 0 || max_hits <= 0) max_hits = 80;
+  if (max_hits > 200) max_hits = 200;
+  left = (int)max_hits;
+  if (symbol_walk(root_real, path, name, glob[0] ? glob : NULL, defs_only, &left, 0, result) != 0)
+    return -1;
+  if (result->len == 0)
+    return neo_buf_append(result, defs_only ? "(no definitions found)\n" : "(no references found)\n", 0);
+  if (left == 0) neo_buf_append(result, "...(truncated at max)\n", 0);
+  return 0;
+}
+
+static int tool_find_symbol(const agent_config_t *conf, const char *root_real, const char *args_json,
+                            NeoBuf *result) {
+  return tool_find_symbol_or_refs(conf, root_real, args_json, result, 1);
+}
+
+static int tool_find_references(const agent_config_t *conf, const char *root_real, const char *args_json,
+                                NeoBuf *result) {
+  return tool_find_symbol_or_refs(conf, root_real, args_json, result, 0);
+}
+
 static int tool_outline(const agent_config_t *conf, const char *root_real, const char *args_json,
                         NeoBuf *result) {
 #if !defined(__APPLE__) && !defined(__linux__)
@@ -2682,11 +2933,13 @@ static const char *tool_line_color(const char *name) {
   if (!tool_stderr_color_ok() || !name) return "";
   if (strcmp(name, "read_file") == 0 || strcmp(name, "list_dir") == 0 ||
       strcmp(name, "grep") == 0 || strcmp(name, "glob") == 0 || strcmp(name, "stat") == 0 ||
-      strcmp(name, "outline") == 0 || strcmp(name, "read_document") == 0)
+      strcmp(name, "outline") == 0 || strcmp(name, "read_document") == 0 ||
+      strcmp(name, "find_symbol") == 0 || strcmp(name, "find_references") == 0)
     return "\033[34m";
   if (strcmp(name, "write_file") == 0 || strcmp(name, "append_file") == 0 ||
       strcmp(name, "edit_file") == 0 || strcmp(name, "apply_patch") == 0 ||
-      strcmp(name, "mkdir") == 0)
+      strcmp(name, "mkdir") == 0 || strcmp(name, "delete_file") == 0 ||
+      strcmp(name, "copy_file") == 0 || strcmp(name, "move_file") == 0)
     return "\033[33m";
   if (strcmp(name, "stock_brief") == 0 || strcmp(name, "weather_wttr") == 0 ||
       strcmp(name, "http_get") == 0 || strcmp(name, "web_search") == 0 ||
@@ -2755,10 +3008,20 @@ static int run_one_tool(const agent_config_t *conf, const char *root_real, NeoTo
     return tool_glob(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "outline") == 0)
     return tool_outline(conf, root_real, tc->arguments, result);
+  if (strcmp(tc->name, "find_symbol") == 0)
+    return tool_find_symbol(conf, root_real, tc->arguments, result);
+  if (strcmp(tc->name, "find_references") == 0)
+    return tool_find_references(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "stat") == 0)
     return tool_stat_path(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "mkdir") == 0)
     return tool_mkdir(conf, root_real, tc->arguments, result);
+  if (strcmp(tc->name, "delete_file") == 0)
+    return tool_delete_file(conf, root_real, tc->arguments, result);
+  if (strcmp(tc->name, "copy_file") == 0)
+    return tool_copy_file(conf, root_real, tc->arguments, result);
+  if (strcmp(tc->name, "move_file") == 0)
+    return tool_move_file(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "propose_capability") == 0) {
     char *out = NULL;
     int r = capability_dir_propose(conf, tc->arguments, &out);
@@ -2868,12 +3131,14 @@ static const char *tool_effect_label(const char *name) {
   if (!name) return "exec";
   if (strcmp(name, "read_file") == 0 || strcmp(name, "list_dir") == 0 ||
       strcmp(name, "grep") == 0 || strcmp(name, "stat") == 0 || strcmp(name, "glob") == 0 ||
-      strcmp(name, "outline") == 0 || strcmp(name, "read_document") == 0)
+      strcmp(name, "outline") == 0 || strcmp(name, "read_document") == 0 ||
+      strcmp(name, "find_symbol") == 0 || strcmp(name, "find_references") == 0)
     return "read";
   if (strcmp(name, "write_file") == 0 || strcmp(name, "append_file") == 0 ||
       strcmp(name, "mkdir") == 0 || strcmp(name, "propose_capability") == 0 ||
       strcmp(name, "memory_add") == 0 || strcmp(name, "edit_file") == 0 ||
-      strcmp(name, "apply_patch") == 0)
+      strcmp(name, "apply_patch") == 0 || strcmp(name, "delete_file") == 0 ||
+      strcmp(name, "copy_file") == 0 || strcmp(name, "move_file") == 0)
     return "write";
   if (strcmp(name, "http_get") == 0 || strcmp(name, "web_search") == 0 ||
       strcmp(name, "web_fetch") == 0)

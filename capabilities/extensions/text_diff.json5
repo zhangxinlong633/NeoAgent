@@ -1,0 +1,26 @@
+{
+  name: "text_diff",
+  description: "Compare two text files in the workspace and return a unified diff.",
+  when: [
+    "Need to see how two workspace files differ",
+    "User asks to compare a draft with the original file",
+  ],
+  when_not: [
+    "Comparing git revisions (use git_diff_stat for a summary)",
+    "One of the paths is outside the workspace",
+  ],
+  tags: ["diff", "read", "extension"],
+  outcome: "Unified diff text, or 'no differences'.",
+  argv: ["./scripts/tools/text_diff.py"],
+  timeout_sec: 10,
+  max_output_bytes: 65536,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      left: { type: "string", description: "Relative path of the first file" },
+      right: { type: "string", description: "Relative path of the second file" },
+    },
+    required: ["left", "right"],
+  },
+}

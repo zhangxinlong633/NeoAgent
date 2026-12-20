@@ -20,6 +20,18 @@ static const char *PARAMS_WRITE =
 static const char *PARAMS_LIST =
     "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":"
     "\"Relative directory; use . for workspace root\"}},\"required\":[\"path\"]}";
+static const char *PARAMS_SYMBOL =
+    "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Symbol name\"},"
+    "\"path\":{\"type\":\"string\",\"description\":\"Optional relative file or directory; default .\"},"
+    "\"glob\":{\"type\":\"string\",\"description\":\"Optional filename filter, e.g. *.c\"},"
+    "\"max\":{\"type\":\"integer\",\"description\":\"Max hits, default 80, cap 200\"}},"
+    "\"required\":[\"name\"]}";
+static const char *PARAMS_DELETE =
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":"
+    "\"Relative file path under workspace root\"}},\"required\":[\"path\"]}";
+static const char *PARAMS_COPY =
+    "{\"type\":\"object\",\"properties\":{\"source\":{\"type\":\"string\"},\"dest\":{\"type\":\"string\"}},"
+    "\"required\":[\"source\",\"dest\"]}";
 static const char *PARAMS_HTTP =
     "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}";
 static const char *PARAMS_SEARCH =
@@ -300,6 +312,42 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
               "The file is a PDF, spreadsheet, or other document that read_file would return as binary.",
               "Do not use for ordinary source files (read_file) or to modify the document.",
               "fs,read,document", "Extracted text, image metadata, or ERROR.") != 0)
+    return -1;
+  if (add_row(m, "delete_file", CAP_SRC_BUILTIN,
+              "Delete one regular file under the workspace root. Directories are refused.",
+              PARAMS_DELETE, CAP_EFFECT_WRITE, CAP_BUILTIN_DELETE_FILE, NULL,
+              "Remove a file that should no longer exist.",
+              "Do not use to delete a directory or to clear file contents (edit_file).",
+              "fs,write,code", "ok, or ERROR.") != 0)
+    return -1;
+  if (add_row(m, "copy_file", CAP_SRC_BUILTIN,
+              "Copy one regular file to a new path under the workspace root. Fails if dest already exists.",
+              PARAMS_COPY, CAP_EFFECT_WRITE, CAP_BUILTIN_COPY_FILE, NULL,
+              "Duplicate a source file before editing the copy.",
+              "Do not use when dest already exists, or to copy a directory.",
+              "fs,write,code", "ok, or ERROR.") != 0)
+    return -1;
+  if (add_row(m, "move_file", CAP_SRC_BUILTIN,
+              "Rename or move one regular file under the workspace root. Fails if dest already exists.",
+              PARAMS_COPY, CAP_EFFECT_WRITE, CAP_BUILTIN_MOVE_FILE, NULL,
+              "Rename a file or move it to another directory in the workspace.",
+              "Do not use when dest already exists, or to move a directory.",
+              "fs,write,code", "ok, or ERROR.") != 0)
+    return -1;
+  if (add_row(m, "find_symbol", CAP_SRC_BUILTIN,
+              "Find likely definitions of a symbol name and return path:line:text. "
+              "Heuristic, not a language server.",
+              PARAMS_SYMBOL, CAP_EFFECT_READ, CAP_BUILTIN_FIND_SYMBOL, NULL,
+              "Need where a function, type, class, or macro is defined before reading or editing.",
+              "Do not use for arbitrary text search (grep) or a file overview (outline).",
+              "fs,search,code", "path:line: definition lines, or no definitions found.") != 0)
+    return -1;
+  if (add_row(m, "find_references", CAP_SRC_BUILTIN,
+              "Find whole-word uses of a symbol and return path:line:text.",
+              PARAMS_SYMBOL, CAP_EFFECT_READ, CAP_BUILTIN_FIND_REFERENCES, NULL,
+              "Need call sites or uses of a known symbol before changing it.",
+              "Do not use to find the definition first (find_symbol) or for regex search (grep).",
+              "fs,search,code", "path:line: reference lines, or no references found.") != 0)
     return -1;
   if (add_row(m, "outline", CAP_SRC_BUILTIN,
               "List top-level definitions (functions, structs, classes, macros) with line numbers for one "

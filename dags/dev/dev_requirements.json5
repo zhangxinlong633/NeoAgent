@@ -1,0 +1,32 @@
+{
+  name: "dev_requirements",
+  description: "Read cases/intake.md and write a structured requirements note to cases/requirements.md.",
+  when: [
+    "The intake text is ready and needs to become reviewable requirements",
+    "Need goals, constraints, acceptance, and open questions in one file",
+  ],
+  when_not: [
+    "No cases/intake.md yet",
+    "Ready to design or code from an already confirmed requirements file",
+  ],
+  tags: ["dev", "requirements", "text"],
+  requires: ["read_file", "write_file"],
+  outcome: "cases/requirements.md replaced with structured requirements",
+  steps: [
+    { id: "intake", type: "tool", tool: "read_file", args: { path: "cases/intake.md" } },
+    {
+      id: "draft",
+      type: "llm",
+      tools: "off",
+      prompt: "根据需求入口文本，用中文写一份可复查的需求说明。必须包含这些小节：目标、范围内、范围外、约束、验收标准、待确认问题。不要写代码方案。入口文本：{{steps.intake}}",
+      depends_on: ["intake"],
+    },
+    {
+      id: "save",
+      type: "tool",
+      tool: "write_file",
+      args: { path: "cases/requirements.md", content: "# 需求\n\n{{steps.draft}}\n" },
+      depends_on: ["draft"],
+    },
+  ],
+}

@@ -1,6 +1,6 @@
 # Neo Desktop
 
-`desktop/` 提供 Neo Agent 的本机桌面客户端。它使用 Electron 承载原生窗口，通过主进程调用同仓库的 `neo` 可执行文件；界面层不读取 API Key，也不自行实现模型、Capability Matrix、DAG 或 Policy。
+`desktop/` 提供 Neo Agent 的本机桌面客户端。它使用 Electron 承载原生窗口，通过主进程调用同仓库的 `neo` 可执行文件。设置页可以保存多套模型档案（base_url、模型名、API Key），并给每个工作区绑定一套档案。密钥只写在本机用户数据目录，公开摘要不返回密钥原文。界面不自行实现模型、Capability Matrix、DAG 或 Policy。
 
 ![Neo Desktop Agent 实体实时 DAG 界面](preview.png)
 
@@ -11,6 +11,7 @@
 | `main.js` | Electron 窗口、原生菜单、IPC、工作区选择和本地状态。 |
 | `preload.js` | 向页面暴露最小且固定的 IPC 接口；页面不能直接访问 Node.js。 |
 | `backend.js` | 会话文件读取、配置摘要、`neo` 子进程执行与取消。 |
+| `settings.js` | 多套模型档案与工作区绑定；密钥落盘权限为 `0600`。 |
 | `entities.js` | Agent 实体、DAG run、节点事件、审批、暂停恢复和结果留痕。 |
 | `src/` | 桌面界面；只通过 `preload.js` 的接口与主进程通信。 |
 | `test/` | 不启动 Electron 的 Node.js 后端测试。 |
@@ -31,13 +32,14 @@ npm --prefix desktop install
 npm --prefix desktop start
 ```
 
-Neo 本体需先通过 `make` 构建，并准备可用的 `config/config.json5`。桌面客户端遵循 `NEO_CONFIG`、`NEO_MODEL`、`NEO_API_KEY`、`NEO_HOME` 和 `NEO_BINARY` 环境变量。界面只显示模型名与配置是否就绪，不向页面传回密钥。
+Neo 本体需先通过 `make` 构建，并准备可用的 `config/config.json5`。桌面客户端遵循 `NEO_CONFIG`、`NEO_MODEL`、`NEO_BASE_URL`、`NEO_API_KEY`、`NEO_HOME` 和 `NEO_BINARY` 环境变量。设置页保存的档案会在启动 Neo 时写入这些环境变量。界面只显示模型名、密钥是否已保存和末四位，不回填密钥原文。
 
 ## 行为约定
 
 - 对话继续调用 `neo -j -S <session>`，因此会话格式、上下文裁剪和继承规则与 CLI 一致。
 - “规划”调用 `neo plan`，“执行”调用 `neo run`；这两类结果不写入聊天会话。
-- 工作区决定子进程的当前目录和 `.neo/sessions/` 位置；Configuration 默认仍取本仓库的 `config/config.json5`。跨工作区运行时，Neo 以本仓库作为 `NEO_HOME` 的默认回退来解析自带能力与 DAG。
+- 可以同时保留多个工作区，并在左下角切换、添加或移除。工作区决定子进程的当前目录和 `.neo/sessions/` 位置；Configuration 默认仍取本仓库的 `config/config.json5`。跨工作区运行时，Neo 以本仓库作为 `NEO_HOME` 的默认回退来解析自带能力与 DAG。
+- 设置页可新增多套模型档案。未单独绑定的工作区使用当前启用的档案；绑定后，该工作区使用自己的 base_url、模型名和 API Key。
 - 模型、工具、MCP、DAG 和 Policy 都由 Neo 本体执行；桌面层只负责交互与展示。
 - 停止按钮会向模型请求对应的子进程组发送终止信号。
 - 模型错误会显示分类、HTTP 状态、自动重试次数、处理建议、上游错误码和请求 ID；失败任务可把原输入与附件放回输入框，不会自动重复可能有副作用的操作。

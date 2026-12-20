@@ -95,8 +95,21 @@ test('sessions use the same files and identifiers as the Neo CLI', (t) => {
     { role: 'user', content: '列出现在还有什么待办' },
     { role: 'assistant', content: '还需完成导航检查。' },
   ]);
+  fs.writeFileSync(
+    path.join(workspace, '.neo', 'sessions', 'digest.json'),
+    JSON.stringify({
+      version: 1,
+      id: 'digest',
+      messages: [
+        { role: 'user', content: '查天气' },
+        { role: 'assistant', content: '晴。\n\n[tool results from this turn]\nweather_wttr\nNew York' },
+      ],
+    }),
+  );
+  assert.deepEqual(backend.readSession(workspace, 'digest').messages[1], { role: 'assistant', content: '晴。' });
   assert.equal(backend.createSessionId(workspace).id.startsWith('thread-'), true);
   backend.deleteSession(workspace, 'ship');
+  backend.deleteSession(workspace, 'digest');
   assert.deepEqual(backend.listSessions(workspace), []);
   assert.throws(() => assertSessionId('../outside'), /会话标识无效/);
 });

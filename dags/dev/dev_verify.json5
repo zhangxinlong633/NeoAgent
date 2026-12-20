@@ -1,0 +1,34 @@
+{
+  name: "dev_verify",
+  description: "Run make test, write cases/test-report.md even if tests fail, then record the diff stat.",
+  when: [
+    "Code changes are in the working tree and need the repository test target",
+    "Need a text record of whether make test passed",
+  ],
+  when_not: [
+    "The repository has no make test target",
+    "Only need to draft requirements or design",
+  ],
+  tags: ["dev", "test", "text"],
+  requires: ["run_make", "write_file", "git_diff_stat"],
+  outcome: "cases/test-report.md replaced with make test output and diff stat",
+  steps: [
+    {
+      id: "test",
+      type: "tool",
+      tool: "run_make",
+      args: { target: "test", report: "cases/test-report.md" },
+    },
+    { id: "diff", type: "tool", tool: "git_diff_stat", args: {}, depends_on: ["test"] },
+    {
+      id: "save",
+      type: "tool",
+      tool: "write_file",
+      args: {
+        path: "cases/test-report.md",
+        content: "# 测试\n\n## make test\n\n{{steps.test}}\n\n## 变更统计\n\n{{steps.diff}}\n",
+      },
+      depends_on: ["diff"],
+    },
+  ],
+}

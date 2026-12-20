@@ -6,5 +6,8 @@
 |------|--------|------|
 | `git_status_short.json5` | `git_status_short` | `git status -sb` |
 | `git_log_five.json5` | `git_log_five` | 近 5 条 oneline log |
+| `git_diff_stat.json5` | `git_diff_stat` | 相对 HEAD 的变更统计，不输出完整补丁 |
+| `git_diff.json5` | `git_diff` | 相对 HEAD 的补丁；可选 `path` 限定文件或目录 |
+| `git_blame.json5` | `git_blame` | 一个文件的逐行归属；可选行号范围 |
 
-本目录无子目录。完整 diff / blame 非目标；勿在此扩展为通用 shell。
+本目录无子目录。勿在此扩展为通用 shell。

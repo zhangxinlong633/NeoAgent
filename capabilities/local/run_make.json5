@@ -1,0 +1,26 @@
+{
+  name: "run_make",
+  description: "Run one make target in the workspace and return the output plus exit code. Extra make arguments are refused.",
+  when: [
+    "Need to build or test the project with an existing Makefile target",
+    "A code change should be verified with make test or a similar target",
+  ],
+  when_not: [
+    "The project has no Makefile",
+    "Need arbitrary shell (requires shell_enabled and run_command)",
+  ],
+  tags: ["build", "test", "code"],
+  outcome: "make output and exit_code. Optional report path is written even when make fails.",
+  argv: ["./scripts/tools/run_make.py"],
+  timeout_sec: 190,
+  max_output_bytes: 16384,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      target: { type: "string", description: "Make target name, e.g. test or neo" },
+      report: { type: "string", description: "Optional relative path to write the make log before exiting" },
+    },
+    required: ["target"],
+  },
+}

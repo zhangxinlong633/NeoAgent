@@ -2,7 +2,7 @@
 
 Neo 在配置中启用 `capability_matrix` 后，会构建一张 **能力张量** 的名称视图，配置键仍叫 **Capability Matrix**。每一行是一个可执行能力（builtin / `commands` / MCP）。选型轴是 **domain × effect × place**，同一格里 **cost** 更小的本地能力优先。某一格失败时，对话循环不结束：在已经登记的行里沿同领域、更高 cost 或相邻领域挑下一格，把名字交回模型继续调用。不在矩阵外另起一套工具。`./neo "…"` 的 tool loop、workflow `type: tool`、以及 `neo plan` 的允许工具名，都按这张表的 `name` 分发。顶层键名优先 **`capability_matrix`**；旧键 **`tools`** 仍可读（stderr 提示改名）。
 
-当前内置能力：`read_file`、`read_document`、`write_file`、`append_file`、`edit_file`、`apply_patch`、`list_dir`、`stat`、`grep`、`glob`、`outline`、`mkdir`；可选 `http_get`（需 `http_fetch_enabled` + `http_allow_hosts`）、`web_search`（需 `web_search_enabled`）、`web_fetch`（需 `web_fetch_enabled`）、`run_command`（需 `shell_enabled`）。
+当前内置能力：`read_file`、`read_document`、`write_file`、`append_file`、`edit_file`、`apply_patch`、`delete_file`、`copy_file`、`move_file`、`list_dir`、`stat`、`grep`、`glob`、`outline`、`find_symbol`、`find_references`、`mkdir`；可选 `http_get`（需 `http_fetch_enabled` + `http_allow_hosts`）、`web_search`（需 `web_search_enabled`）、`web_fetch`（需 `web_fetch_enabled`）、`run_command`（需 `shell_enabled`）。
 
 命令行走查样例见 [`manual.md`](manual.md)、[`examples.md`](examples.md)；能力目录布局见 [`../capabilities/README.md`](../capabilities/README.md)。
 
@@ -59,9 +59,14 @@ Neo 在配置中启用 `capability_matrix` 后，会构建一张 **能力张量*
 |------|------|
 | `list_dir` | 参数 `path`；非递归列目录。 |
 | `outline` | 参数 `path`（文件或目录，默认 `.`）、可选 `glob`（如 `*.c`）、可选 `max`（默认 200，上限 500）。按启发式列出顶层定义（函数、`struct`/`enum`/`union`、`typedef`、有意义的 `#define`、以及 `def`/`class`/`function`/`func` 等关键字），输出 `path:line: 定义`。用来快速摸清一个模块从哪读起，不是语法分析器。 |
+| `find_symbol` | 参数 `name`（简单标识符）；可选 `path`、`glob`、`max`。按启发式查找定义位置，输出 `path:line:text`。不是语言服务器。 |
+| `find_references` | 参数同 `find_symbol`。按整词查找引用，输出 `path:line:text`。 |
 | `grep` | 参数 `pattern`（必填）、可选 `path`（默认 `.`）、可选 `glob`（如 `*.c`）、可选 `regex`（`true` 时按 POSIX 扩展正则）、可选 `context`（0–5，命中行前后各带几行）。输出为 `path:line:text`，命中间隙用 `--` 分隔。行号可直接喂给 `edit_file` 的行号模式。 |
 | `stat` | 参数 `path`；返回 `type` / `size` / `mtime`（沙箱内）。 |
 | `mkdir` | 参数 `path`；可选 `parents: true` 创建中间目录。 |
+| `delete_file` | 参数 `path`。只删除普通文件，不删除目录。 |
+| `copy_file` | 参数 `source`、`dest`。复制普通文件；目标已存在则失败。目标父目录不存在时会创建。 |
+| `move_file` | 参数 `source`、`dest`。移动或重命名普通文件；目标已存在则失败。 |
 | `append_file` | 参数 `path` + `content`；追加写入（文件不存在则创建）。 |
 | `edit_file` | 两种模式：**按文本** `path` + `old_string` + `new_string`（可选 `replace_all`，默认 `old_string` 必须恰好出现一次）；**按行号** `path` + `start_line` + `end_line` + `content`（1 起算，含首尾；`content` 为空串即删除这些行，行号越界会报错）。长文件逐字匹配容易对不上时用行号模式。 |
 | `glob` | 参数 `pattern`；可选 `path`（默认 `.`）。`*` 不跨 `/`，`**` 跨目录。pattern 不含 `/` 时只匹配文件名。跳过 `.git`。结果数受 `list_dir_max_entries` 限制。 |

@@ -1,0 +1,25 @@
+{
+  name: "apply_diff",
+  description: "Apply a unified diff to workspace files. If any hunk does not match, no file is changed.",
+  when: [
+    "The change is already written as a unified diff covering one or more files",
+    "Need to apply a patch produced by git_diff or by the model",
+  ],
+  when_not: [
+    "A small exact replacement is enough (use edit_file)",
+    "The diff uses paths outside the workspace",
+  ],
+  tags: ["patch", "write", "code"],
+  outcome: "ok files=N, or ERROR and no files changed.",
+  argv: ["./scripts/tools/apply_diff.py"],
+  timeout_sec: 15,
+  max_output_bytes: 2048,
+  pass_args: "env",
+  parameters: {
+    type: "object",
+    properties: {
+      diff: { type: "string", description: "Unified diff text" },
+    },
+    required: ["diff"],
+  },
+}

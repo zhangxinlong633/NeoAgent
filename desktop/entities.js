@@ -92,6 +92,7 @@ class EntityRuntime {
     this.configPath = options.configPath;
     this.env = { ...process.env, ...(options.env || {}) };
     this.spawnImpl = options.spawnImpl || spawn;
+    this.profileEnv = typeof options.profileEnv === 'function' ? options.profileEnv : null;
     this.emit = options.emit || (() => {});
     this.processes = new Map();
     this.sequence = 0;
@@ -281,6 +282,7 @@ class EntityRuntime {
         cwd: workspace,
         env: {
           ...this.env,
+          ...(this.profileEnv ? this.profileEnv(workspace) || {} : {}),
           NEO_HOME: this.env.NEO_HOME || this.repoRoot,
           NEO_EVENTS: '1',
           NEO_EVENTS_PATH: '',

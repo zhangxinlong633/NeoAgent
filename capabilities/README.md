@@ -29,6 +29,7 @@
 | `git/` | Git 短查（status / log） |
 | `unix/` | Unix 常用工具定义全集 + `enabled.json5` 装载白名单 + `CATALOG.md` |
 | `industry/` | 行业执行器预留；**不**列入 `load` |
+| `extensions/` | 可选扩展能力（CSV 预览、文本对比）。默认不在 `manifest.load` 中 |
 | `proposed/` | `propose_capability` 与 `universal_consult` 的草稿。脚本已在 `scripts/tools/` 下时，本进程可立刻调用；否则下次启动前要移入已加载目录 |
 
 根目录 `manifest.json5` 声明 `load` 与 `proposed`。场景目录内可选 `enabled.json5`（`load: ["name", ...]`）进一步裁剪。

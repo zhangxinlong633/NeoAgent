@@ -1,6 +1,6 @@
 {
   version: 1,
   // load 每项为一层扫描目录（不递归）。
-  load: ["baseline", "workspace"],
+  load: ["baseline", "workspace", "dev"],
   proposed: "proposed",
 }

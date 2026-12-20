@@ -148,7 +148,7 @@ dag: {
 ./scripts/neo-ask --dag diamond
 ```
 
-常用 catalog 图（需 `dag_directory: "dags"`）：`show_time`、`repo_pulse`、**`workspace_brief`**、`list_overview`、`inspect_path`、`search_context`、`append_memo`。详见 [`../dags/README.md`](../dags/README.md)。
+常用 catalog 图（需 `dag_directory: "dags"`）：`show_time`、`repo_pulse`、**`workspace_brief`**、`list_overview`、`inspect_path`、`search_context`、`append_memo`。研发文本流：`dev_requirements`、`dev_design`、`dev_implement`、`dev_verify`，阶段结论写在 `cases/`。详见 [`../dags/README.md`](../dags/README.md) 与 [`../cases/README.md`](../cases/README.md)。
 
 ### 可观测（stderr）
 
@@ -176,9 +176,10 @@ dag_directory: "dags",
 
 ```
 dags/
-  manifest.json5          # load: ["baseline", "workspace"]；不递归
+  manifest.json5          #   load: ["baseline", "workspace", "dev"]；不递归
   baseline/*.json5        # 基础层多步编排示范
   workspace/*.json5       # 工作区旁路助手
+  dev/*.json5             # 研发阶段：需求、设计、实现、验证
   edge/                   # 预留；默认不在 load 中
   proposed/               # 预留；默认不加载
 ```
