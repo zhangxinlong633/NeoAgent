@@ -55,6 +55,15 @@ int plan_report_unknown_use_names(const agent_config_t *conf, const char *cmd,
 /* 拼 planner system prompt：DAG catalog + 能力矩阵名单 + 知识/工程路由规则。调用方 free。 */
 char *plan_build_system_prompt(const agent_config_t *conf, int target_steps);
 
+/*
+ * 只读盘点当前工作区，给 planner 提供有界路径快照。只返回文件名、入口标记和 branch，
+ * 不跟随符号链接、不读取文件正文。调用方 free。
+ */
+char *plan_build_workspace_snapshot(const agent_config_t *conf, const char *task, size_t max_chars);
+
+/* 验证现编计划的 goal/acceptance/budget 契约与步骤上限；失败时 *out_error 为堆字符串。 */
+int plan_validate_contract(const char *dags_json, int step_limit, char **out_error);
+
 /* 把规划出的 dags 与 base 的 model/capability_matrix 合成临时配置并 load 校验。 */
 int plan_materialize_config(const agent_config_t *base, const char *dags_json,
                             agent_config_t *out_conf, char *out_path, size_t out_path_sz);

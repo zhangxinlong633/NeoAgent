@@ -106,8 +106,9 @@ int main(void) {
       config_free(&base);
       return 1;
     }
-    if (!strstr(prompt, "self-check") || !strstr(prompt, "draft")) {
-      fprintf(stderr, "prompt missing knowledge editorial pipeline\n");
+    if (!strstr(prompt, "acceptance") || !strstr(prompt, "budget") ||
+        !strstr(prompt, "smallest valid plan")) {
+      fprintf(stderr, "prompt missing goal-driven plan contract\n");
       free(prompt);
       config_free(&base);
       return 1;
@@ -119,6 +120,80 @@ int main(void) {
       return 1;
     }
     free(prompt);
+  }
+
+  {
+    char *snapshot = plan_build_workspace_snapshot(&base, "fix Makefile test workflow", 7000);
+    if (!snapshot || !strstr(snapshot, "Makefile") || !strstr(snapshot, "tests/") ||
+        strstr(snapshot, "- .git/") != NULL) {
+      fprintf(stderr, "workspace snapshot missing relevant paths or leaked ignored dirs: %s\n",
+              snapshot ? snapshot : "(null)");
+      free(snapshot);
+      config_free(&base);
+      return 1;
+    }
+    free(snapshot);
+  }
+
+  {
+    const char *valid =
+        "{\"plan\":{\"objective\":\"fix tests\",\"acceptance\":[\"make test passes\"],"
+        "\"budget\":{\"max_steps\":2}},\"dags\":[{\"name\":\"p\",\"steps\":["
+        "{\"id\":\"a\",\"type\":\"llm\",\"prompt\":\"x\"}]}]}";
+    const char *missing_contract =
+        "{\"dags\":[{\"name\":\"p\",\"steps\":[{\"id\":\"a\",\"type\":\"llm\",\"prompt\":\"x\"}]}]}";
+    const char *over_budget =
+        "{\"plan\":{\"objective\":\"fix\",\"acceptance\":[\"ok\"],"
+        "\"budget\":{\"max_steps\":1}},\"dags\":[{\"name\":\"p\",\"steps\":["
+        "{\"id\":\"a\",\"type\":\"llm\",\"prompt\":\"x\"},"
+        "{\"id\":\"b\",\"type\":\"llm\",\"prompt\":\"y\",\"depends_on\":[\"a\"]}]}]}";
+    const char *broken_flow =
+        "{\"plan\":{\"objective\":\"merge\",\"acceptance\":[\"ok\"],"
+        "\"budget\":{\"max_steps\":3}},\"dags\":[{\"name\":\"p\",\"steps\":["
+        "{\"id\":\"read\",\"type\":\"llm\",\"prompt\":\"read\"},"
+        "{\"id\":\"answer\",\"type\":\"llm\",\"prompt\":\"use {{steps.read}}\"}]}]}";
+    char *error = NULL;
+    if (plan_validate_contract(valid, 4, &error) != 0 || error) {
+      fprintf(stderr, "valid goal contract rejected: %s\n", error ? error : "(null)");
+      free(error);
+      config_free(&base);
+      return 1;
+    }
+    free(error);
+    error = NULL;
+    if (plan_validate_contract(missing_contract, 4, &error) == 0 || !error) {
+      fprintf(stderr, "missing goal contract was accepted\n");
+      free(error);
+      config_free(&base);
+      return 1;
+    }
+    free(error);
+    error = NULL;
+    if (plan_validate_contract(over_budget, 4, &error) == 0 || !error) {
+      fprintf(stderr, "over-budget plan was accepted\n");
+      free(error);
+      config_free(&base);
+      return 1;
+    }
+    free(error);
+    error = NULL;
+    if (plan_validate_contract(broken_flow, 4, &error) == 0 || !error ||
+        !strstr(error, "depends_on")) {
+      fprintf(stderr, "template reference without depends_on was accepted\n");
+      free(error);
+      config_free(&base);
+      return 1;
+    }
+    free(error);
+    if (plan_extract_dags_json(valid, &json) != 0 || !json || !strstr(json, "\"plan\"") ||
+        !strstr(json, "\"plan_id\"") || !strstr(json, "goal-driven-v1")) {
+      fprintf(stderr, "extract dropped plan contract metadata\n");
+      free(json);
+      config_free(&base);
+      return 1;
+    }
+    free(json);
+    json = NULL;
   }
 
   {

@@ -7,6 +7,7 @@
 #include "llm.h"
 #include "dag.h"
 #include "dag_dir.h"
+#include "neo_events.h"
 #include "yyjson.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,9 +15,321 @@
 #include <strings.h>
 #include <unistd.h>
 #include <stdbool.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <ctype.h>
+#include <time.h>
+
+#define PLAN_SNAPSHOT_MAX_ENTRIES 1200
+#define PLAN_SNAPSHOT_MAX_DEPTH 3
+
+typedef struct {
+  char *path;
+  int score;
+} plan_snapshot_entry_t;
+
+typedef struct {
+  plan_snapshot_entry_t *items;
+  int count;
+  int cap;
+  int discovered;
+  char words[8][32];
+  int word_count;
+  unsigned concepts;
+} plan_snapshot_t;
+
+#define PLAN_CONCEPT_ENTITY  (1u << 0)
+#define PLAN_CONCEPT_PLANNER (1u << 1)
+#define PLAN_CONCEPT_DAG     (1u << 2)
+#define PLAN_CONCEPT_EVENTS  (1u << 3)
+#define PLAN_CONCEPT_TESTS   (1u << 4)
+#define PLAN_CONCEPT_RUNTIME (1u << 5)
 
 static yyjson_mut_val *mut_str(yyjson_mut_doc *doc, const char *s) {
   return yyjson_mut_str(doc, s ? s : "");
+}
+
+static int plan_snapshot_ignore(const char *name) {
+  static const char *ignored[] = {
+      ".git", ".neo", ".worktrees", ".superpowers", ".DS_Store", "node_modules",
+      "build", "dist", "coverage", "target", ".next", ".cache", "__pycache__", NULL};
+  int i;
+  for (i = 0; ignored[i]; i++) if (strcmp(name, ignored[i]) == 0) return 1;
+  return 0;
+}
+
+static int plan_snapshot_scandir_filter(const struct dirent *entry) {
+  if (!entry || !entry->d_name[0]) return 0;
+  if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) return 0;
+  return !plan_snapshot_ignore(entry->d_name);
+}
+
+static int plan_word_char(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '_' || c == '-';
+}
+
+static char *plan_lower_dup(const char *s);
+
+static void plan_snapshot_extract_words(plan_snapshot_t *snapshot, const char *task) {
+  const char *p = task ? task : "";
+  while (*p && snapshot->word_count < 8) {
+    const char *start;
+    size_t n;
+    while (*p && !plan_word_char((unsigned char)*p)) p++;
+    if (!*p) break;
+    start = p;
+    while (*p && plan_word_char((unsigned char)*p)) p++;
+    n = (size_t)(p - start);
+    if (n < 3) continue;
+    if (n >= sizeof(snapshot->words[0])) n = sizeof(snapshot->words[0]) - 1;
+    {
+      size_t i;
+      for (i = 0; i < n; i++)
+        snapshot->words[snapshot->word_count][i] = (char)tolower((unsigned char)start[i]);
+      snapshot->words[snapshot->word_count][n] = '\0';
+      snapshot->word_count++;
+    }
+  }
+  {
+    char *lower = plan_lower_dup(task ? task : "");
+    if (lower) {
+      if (strstr(lower, "桌面") || strstr(lower, "实体") || strstr(lower, "desktop") ||
+          strstr(lower, "entity") || strstr(lower, "entities")) snapshot->concepts |= PLAN_CONCEPT_ENTITY;
+      if (strstr(lower, "计划") || strstr(lower, "planner") || strstr(lower, "plan contract"))
+        snapshot->concepts |= PLAN_CONCEPT_PLANNER;
+      if (strstr(lower, "dag") || strstr(lower, "编排") || strstr(lower, "子图") ||
+          strstr(lower, "执行器") || strstr(lower, "节点") || strstr(lower, "node"))
+        snapshot->concepts |= PLAN_CONCEPT_DAG;
+      if (strstr(lower, "事件") || strstr(lower, "event") || strstr(lower, "预算") || strstr(lower, "budget"))
+        snapshot->concepts |= PLAN_CONCEPT_EVENTS;
+      if (strstr(lower, "测试") || strstr(lower, "test") || strstr(lower, "回归") || strstr(lower, "verify"))
+        snapshot->concepts |= PLAN_CONCEPT_TESTS;
+      if (strstr(lower, "调度") || strstr(lower, "scheduler") || strstr(lower, "daemon") ||
+          strstr(lower, "恢复") || strstr(lower, "resume") || strstr(lower, "触发") || strstr(lower, "trigger") ||
+          strstr(lower, "监听") || strstr(lower, "watch")) snapshot->concepts |= PLAN_CONCEPT_RUNTIME;
+      free(lower);
+    }
+  }
+}
+
+static int plan_snapshot_marker(const char *path) {
+  static const char *markers[] = {
+      "Makefile", "CMakeLists.txt", "package.json", "Cargo.toml", "go.mod",
+      "pyproject.toml", "requirements.txt", "README.md", "AGENTS.md", ".gitignore", NULL};
+  const char *base = strrchr(path, '/');
+  int i;
+  base = base ? base + 1 : path;
+  for (i = 0; markers[i]; i++) if (strcmp(base, markers[i]) == 0) return 1;
+  return 0;
+}
+
+static char *plan_lower_dup(const char *s) {
+  char *out;
+  size_t n, i;
+  if (!s) return NULL;
+  n = strlen(s);
+  out = malloc(n + 1);
+  if (!out) return NULL;
+  for (i = 0; i < n; i++) out[i] = (char)tolower((unsigned char)s[i]);
+  out[n] = '\0';
+  return out;
+}
+
+static int plan_snapshot_score(plan_snapshot_t *snapshot, const char *path, int depth) {
+  char *lower = plan_lower_dup(path);
+  int score = 50 - depth * 8;
+  int i;
+  if (!lower) return 0;
+  if (plan_snapshot_marker(path)) score += 90;
+  if (strstr(lower, "test") || strstr(lower, "spec")) score += 45;
+  if (strncmp(lower, "src/", 4) == 0 || strstr(lower, "/src/")) score += 35;
+  if (strstr(lower, "config") || strstr(lower, "schema")) score += 18;
+  if (strstr(lower, ".md") || strstr(lower, ".c") || strstr(lower, ".h") ||
+      strstr(lower, ".js") || strstr(lower, ".ts") || strstr(lower, ".py") ||
+      strstr(lower, ".go") || strstr(lower, ".rs") || strstr(lower, ".json5")) score += 12;
+  for (i = 0; i < snapshot->word_count; i++)
+    if (strstr(lower, snapshot->words[i])) score += 55;
+  if ((snapshot->concepts & PLAN_CONCEPT_ENTITY) &&
+      (strstr(lower, "desktop/") || strstr(lower, "entities."))) score += 260;
+  if ((snapshot->concepts & PLAN_CONCEPT_PLANNER) && strstr(lower, "src/dag/plan.c")) score += 320;
+  if ((snapshot->concepts & PLAN_CONCEPT_DAG) && strstr(lower, "src/dag/dag.c")) score += 280;
+  if ((snapshot->concepts & PLAN_CONCEPT_EVENTS) && strstr(lower, "neo_events.c")) score += 250;
+  if ((snapshot->concepts & PLAN_CONCEPT_TESTS) && strncmp(lower, "tests/", 6) == 0) score += 90;
+  if ((snapshot->concepts & PLAN_CONCEPT_RUNTIME) &&
+      (strstr(lower, "daemon.c") || strstr(lower, "desktop/entities.js"))) score += 220;
+  free(lower);
+  return score;
+}
+
+static int plan_snapshot_task_match(plan_snapshot_t *snapshot, const char *path) {
+  char *lower = plan_lower_dup(path);
+  int i, matched = 0;
+  if (!lower) return 0;
+  for (i = 0; i < snapshot->word_count; i++) {
+    if (strstr(lower, snapshot->words[i])) { matched = 1; break; }
+  }
+  if ((snapshot->concepts & PLAN_CONCEPT_ENTITY) &&
+      (strstr(lower, "desktop/") || strstr(lower, "entities."))) matched = 1;
+  if ((snapshot->concepts & PLAN_CONCEPT_PLANNER) && strstr(lower, "src/dag/plan.c")) matched = 1;
+  if ((snapshot->concepts & PLAN_CONCEPT_DAG) && strstr(lower, "src/dag/dag.c")) matched = 1;
+  if ((snapshot->concepts & PLAN_CONCEPT_EVENTS) && strstr(lower, "neo_events.c")) matched = 1;
+  if ((snapshot->concepts & PLAN_CONCEPT_TESTS) && strncmp(lower, "tests/", 6) == 0) matched = 1;
+  if ((snapshot->concepts & PLAN_CONCEPT_RUNTIME) &&
+      (strstr(lower, "daemon.c") || strstr(lower, "desktop/entities.js"))) matched = 1;
+  free(lower);
+  return matched;
+}
+
+static void plan_snapshot_add(plan_snapshot_t *snapshot, const char *path, int depth) {
+  char *copy;
+  if (snapshot->count >= PLAN_SNAPSHOT_MAX_ENTRIES) return;
+  if (snapshot->count == snapshot->cap) {
+    int next = snapshot->cap ? snapshot->cap * 2 : 128;
+    plan_snapshot_entry_t *items = realloc(snapshot->items, (size_t)next * sizeof(*items));
+    if (!items) return;
+    snapshot->items = items;
+    snapshot->cap = next;
+  }
+  copy = strdup(path);
+  if (!copy) return;
+  snapshot->items[snapshot->count].path = copy;
+  snapshot->items[snapshot->count].score = plan_snapshot_score(snapshot, path, depth);
+  snapshot->count++;
+}
+
+static void plan_snapshot_walk(plan_snapshot_t *snapshot, const char *dir,
+                               const char *relative, int depth) {
+  struct dirent **entries = NULL;
+  int n, i;
+  if (depth > PLAN_SNAPSHOT_MAX_DEPTH || snapshot->discovered >= PLAN_SNAPSHOT_MAX_ENTRIES) return;
+  n = scandir(dir, &entries, plan_snapshot_scandir_filter, alphasort);
+  if (n < 0) return;
+  for (i = 0; i < n && snapshot->discovered < PLAN_SNAPSHOT_MAX_ENTRIES; i++) {
+    char full[4096], rel[2048];
+    struct stat st;
+    int ok = 1;
+    const char *name = entries[i]->d_name;
+    const unsigned char *p;
+    for (p = (const unsigned char *)name; *p; p++) if (*p < 0x20) ok = 0;
+    if (!ok) { free(entries[i]); continue; }
+    if (snprintf(full, sizeof(full), "%s/%s", dir, name) >= (int)sizeof(full) ||
+        snprintf(rel, sizeof(rel), "%s%s%s", relative && relative[0] ? relative : "",
+                 relative && relative[0] ? "/" : "", name) >= (int)sizeof(rel)) {
+      free(entries[i]);
+      continue;
+    }
+    if (lstat(full, &st) == 0) {
+      if (S_ISLNK(st.st_mode)) {
+        /* 快照不跟随符号链接，避免把仓库外目录纳入规划上下文。 */
+      } else if (S_ISDIR(st.st_mode)) {
+        plan_snapshot_walk(snapshot, full, rel, depth + 1);
+      } else if (S_ISREG(st.st_mode)) {
+        snapshot->discovered++;
+        plan_snapshot_add(snapshot, rel, depth);
+      }
+    }
+    free(entries[i]);
+  }
+  free(entries);
+}
+
+static int plan_snapshot_compare(const void *a, const void *b) {
+  const plan_snapshot_entry_t *ea = a, *eb = b;
+  if (ea->score != eb->score) return eb->score - ea->score;
+  return strcmp(ea->path, eb->path);
+}
+
+static void plan_snapshot_free(plan_snapshot_t *snapshot) {
+  int i;
+  for (i = 0; i < snapshot->count; i++) free(snapshot->items[i].path);
+  free(snapshot->items);
+  memset(snapshot, 0, sizeof(*snapshot));
+}
+
+static int plan_append(char *buf, size_t cap, size_t *used, const char *text) {
+  size_t n;
+  if (!buf || !used || !text || *used >= cap) return 0;
+  n = strlen(text);
+  if (*used + n >= cap) n = cap - *used - 1;
+  memcpy(buf + *used, text, n);
+  *used += n;
+  buf[*used] = '\0';
+  return n > 0;
+}
+
+char *plan_build_workspace_snapshot(const agent_config_t *conf, const char *task, size_t max_chars) {
+  plan_snapshot_t snapshot;
+  char root[2048] = ".";
+  char cwd[2048] = "";
+  char branch[256] = "";
+  char *out;
+  size_t used = 0;
+  int i, shown = 0;
+  if (max_chars < 512) max_chars = 512;
+  if (max_chars > 24000) max_chars = 24000;
+  memset(&snapshot, 0, sizeof(snapshot));
+  plan_snapshot_extract_words(&snapshot, task);
+  if (conf && conf->tools.root && conf->tools.root[0]) snprintf(root, sizeof(root), "%s", conf->tools.root);
+  if (!getcwd(cwd, sizeof(cwd))) snprintf(cwd, sizeof(cwd), ".");
+  {
+    char head[4096], line[512];
+    FILE *f;
+    snprintf(head, sizeof(head), "%s/.git/HEAD", cwd);
+    f = fopen(head, "r");
+    if (f) {
+      if (fgets(line, sizeof(line), f)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        if (strncmp(line, "ref: refs/heads/", 16) == 0) snprintf(branch, sizeof(branch), "%s", line + 16);
+        else if (line[0]) snprintf(branch, sizeof(branch), "%s", line);
+      }
+      fclose(f);
+    }
+  }
+  plan_snapshot_walk(&snapshot, root, "", 0);
+  qsort(snapshot.items, (size_t)snapshot.count, sizeof(snapshot.items[0]), plan_snapshot_compare);
+  out = malloc(max_chars + 1);
+  if (!out) {
+    plan_snapshot_free(&snapshot);
+    return NULL;
+  }
+  out[0] = '\0';
+  {
+    char line[2048];
+    snprintf(line, sizeof(line), "workspace_root: %s\ncwd: %s\ngit_branch: %s\nobserved_files: %d\n",
+             root, cwd, branch[0] ? branch : "(not git or unknown)", snapshot.count);
+    plan_append(out, max_chars, &used, line);
+  }
+  {
+    int focused = 0;
+    plan_append(out, max_chars, &used,
+                "focus_paths (task-matched observed files to inspect or explicitly rule out):\n");
+    for (i = 0; i < snapshot.count && focused < 8 && used + 96 < max_chars; i++) {
+      char line[2048];
+      if (snapshot.items[i].score < 125 || !plan_snapshot_task_match(&snapshot, snapshot.items[i].path)) continue;
+      snprintf(line, sizeof(line), "- %s\n", snapshot.items[i].path);
+      if (used + strlen(line) >= max_chars) break;
+      plan_append(out, max_chars, &used, line);
+      focused++;
+    }
+    if (!focused) plan_append(out, max_chars, &used, "- (none matched strongly; inspect candidate paths)\n");
+  }
+  plan_append(out, max_chars, &used, "candidate_paths (ranked read-only facts; files are not loaded):\n");
+  for (i = 0; i < snapshot.count && used + 96 < max_chars; i++) {
+    char line[2048];
+    snprintf(line, sizeof(line), "- %s\n", snapshot.items[i].path);
+    if (used + strlen(line) >= max_chars) break;
+    plan_append(out, max_chars, &used, line);
+    shown++;
+  }
+  if (shown < snapshot.count) {
+    char more[128];
+    snprintf(more, sizeof(more), "… %d more paths omitted\n", snapshot.count - shown);
+    plan_append(out, max_chars, &used, more);
+  }
+  plan_snapshot_free(&snapshot);
+  return out;
 }
 
 /* 名称是否在能力矩阵中（builtin / command / MCP），用于纠正模型把 tool 名写进 use 的情况。 */
@@ -162,6 +475,40 @@ int plan_report_unknown_use_names(const agent_config_t *conf, const char *cmd,
   return n_bad;
 }
 
+static int plan_validate_catalog_inputs(const agent_config_t *conf, char *const *names, int n,
+                                        const char *task, char *reason, size_t reason_sz) {
+  static const char *input_keys[] = {"path", "query", NULL};
+  int i, j, key;
+  if (!conf || !names || !task) return 0;
+  for (i = 0; i < n; i++) {
+    const dag_t *dag = config_find_dag(conf, names[i]);
+    if (!dag) continue;
+    for (j = 0; j < dag->step_count; j++) {
+      const dag_step_t *step = &dag->steps[j];
+      yyjson_doc *doc;
+      yyjson_val *args;
+      if (!step->args_json || !step->args_json[0]) continue;
+      doc = yyjson_read(step->args_json, strlen(step->args_json), YYJSON_READ_JSON5);
+      if (!doc) continue;
+      args = yyjson_doc_get_root(doc);
+      for (key = 0; input_keys[key]; key++) {
+        yyjson_val *v = yyjson_is_obj(args) ? yyjson_obj_get(args, input_keys[key]) : NULL;
+        const char *value = yyjson_is_str(v) ? yyjson_get_str(v) : "";
+        if (!value || !value[0] || strcmp(value, ".") == 0 || strstr(value, "{{")) continue;
+        if (!strstr(task, value)) {
+          snprintf(reason, reason_sz,
+                   "catalog DAG '%s' step '%s' hard-codes %s '%s', which is not the requested input; choose an exact DAG or invent a plan",
+                   names[i], step->id ? step->id : "?", input_keys[key], value);
+          yyjson_doc_free(doc);
+          return -1;
+        }
+      }
+      yyjson_doc_free(doc);
+    }
+  }
+  return 0;
+}
+
 int plan_extract_dags_json(const char *llm_text, char **out_json) {
   const char *p, *start = NULL, *end = NULL;
   char *slice = NULL;
@@ -214,7 +561,8 @@ int plan_extract_dags_json(const char *llm_text, char **out_json) {
 
   {
     yyjson_mut_doc *mdoc = yyjson_mut_doc_new(NULL);
-    yyjson_mut_val *mroot, *mwfs;
+    yyjson_mut_val *mroot, *mwfs, *mplan = NULL;
+    yyjson_val *plan = yyjson_obj_get(root, "plan");
     if (!mdoc) {
       yyjson_doc_free(doc);
       return -1;
@@ -227,12 +575,209 @@ int plan_extract_dags_json(const char *llm_text, char **out_json) {
       yyjson_doc_free(doc);
       return -1;
     }
+    if (yyjson_is_obj(plan)) {
+      mplan = yyjson_val_mut_copy(mdoc, plan);
+      if (!mplan) {
+        yyjson_mut_doc_free(mdoc);
+        yyjson_doc_free(doc);
+        return -1;
+      }
+      if (!yyjson_mut_obj_get(mplan, "schema_version"))
+        yyjson_mut_obj_add_int(mdoc, mplan, "schema_version", 1);
+      if (!yyjson_mut_obj_get(mplan, "prompt_version"))
+        yyjson_mut_obj_add_strcpy(mdoc, mplan, "prompt_version", "goal-driven-v1");
+      if (!yyjson_mut_obj_get(mplan, "plan_id")) {
+        char id[96];
+        snprintf(id, sizeof(id), "plan-%ld-%ld", (long)time(NULL), (long)getpid());
+        yyjson_mut_obj_add_strcpy(mdoc, mplan, "plan_id", id);
+      }
+      if (!yyjson_mut_obj_get(mplan, "parent_plan_id"))
+        yyjson_mut_obj_add_null(mdoc, mplan, "parent_plan_id");
+      if (!yyjson_mut_obj_add_val(mdoc, mroot, "plan", mplan)) {
+        yyjson_mut_doc_free(mdoc);
+        yyjson_doc_free(doc);
+        return -1;
+      }
+    }
     written = yyjson_mut_write(mdoc, YYJSON_WRITE_PRETTY, &wlen);
     yyjson_mut_doc_free(mdoc);
   }
   yyjson_doc_free(doc);
   if (!written) return -1;
   *out_json = written;
+  return 0;
+}
+
+static void plan_contract_error(char **out_error, const char *message) {
+  if (out_error) *out_error = strdup(message ? message : "invalid plan contract");
+}
+
+static int plan_deps_contains(yyjson_val *deps, const char *id, size_t id_len) {
+  size_t i, max;
+  yyjson_val *dep;
+  if (!yyjson_is_arr(deps)) return 0;
+  yyjson_arr_foreach(deps, i, max, dep) {
+    if (yyjson_is_str(dep) && yyjson_get_len(dep) == id_len &&
+        strncmp(yyjson_get_str(dep), id, id_len) == 0) return 1;
+  }
+  return 0;
+}
+
+/* 防止合法 JSON 产生断开的语义图：模板明确引用某节点时，depends_on 必须声明该节点。 */
+static int plan_validate_step_references(yyjson_val *steps, char *error, size_t error_sz) {
+  size_t index, count;
+  yyjson_val *step;
+  int has_explicit_topology = 0;
+  if (yyjson_arr_size(steps) > 1) {
+    yyjson_arr_foreach(steps, index, count, step) {
+      yyjson_val *deps = yyjson_is_obj(step) ? yyjson_obj_get(step, "depends_on") : NULL;
+      yyjson_val *type = yyjson_is_obj(step) ? yyjson_obj_get(step, "type") : NULL;
+      if ((yyjson_is_arr(deps) && yyjson_arr_size(deps) > 0) ||
+          (yyjson_is_str(type) && strcmp(yyjson_get_str(type), "route") == 0)) {
+        has_explicit_topology = 1;
+        break;
+      }
+    }
+    if (!has_explicit_topology) {
+      snprintf(error, error_sz,
+               "multi-step plan must declare at least one explicit depends_on or route; implicit config order is not a DAG topology");
+      return -1;
+    }
+  }
+  yyjson_arr_foreach(steps, index, count, step) {
+    char *raw;
+    size_t raw_len = 0;
+    const char *p;
+    const char *step_id;
+    yyjson_val *deps;
+    if (!yyjson_is_obj(step)) continue;
+    step_id = yyjson_get_str(yyjson_obj_get(step, "id"));
+    deps = yyjson_obj_get(step, "depends_on");
+    raw = yyjson_val_write(step, YYJSON_WRITE_NOFLAG, &raw_len);
+    if (!raw) continue;
+    p = raw;
+    while ((p = strstr(p, "{{")) != NULL) {
+      const char *ref;
+      size_t n = 0;
+      p += 2;
+      while (*p == ' ' || *p == '\t') p++;
+      if (strncmp(p, "steps.", 6) == 0) {
+        ref = p + 6;
+        while (isalnum((unsigned char)ref[n]) || ref[n] == '_' || ref[n] == '-') n++;
+        if (n > 0 && (!step_id || strlen(step_id) != n || strncmp(step_id, ref, n) != 0) &&
+            !plan_deps_contains(deps, ref, n)) {
+          snprintf(error, error_sz,
+                   "step '%s' references {{steps.%.*s}} but does not list it in depends_on",
+                   step_id ? step_id : "?", (int)n, ref);
+          free(raw);
+          return -1;
+        }
+      } else if (strncmp(p, "prev", 4) == 0) {
+        int has_dep = yyjson_is_arr(deps) && yyjson_arr_size(deps) > 0;
+        if (!has_dep) {
+          snprintf(error, error_sz,
+                   "step '%s' references {{prev}} but has no depends_on", step_id ? step_id : "?");
+          free(raw);
+          return -1;
+        }
+      }
+    }
+    free(raw);
+  }
+  return 0;
+}
+
+int plan_validate_contract(const char *dags_json, int step_limit, char **out_error) {
+  yyjson_doc *doc;
+  yyjson_val *root, *plan, *v, *steps, *budget;
+  size_t idx, max;
+  yyjson_val *item;
+  long max_steps = 0;
+  if (out_error) *out_error = NULL;
+  if (!dags_json) {
+    plan_contract_error(out_error, "plan JSON is empty");
+    return -1;
+  }
+  if (step_limit < 1) step_limit = PLAN_DEFAULT_TARGET_STEPS;
+  if (step_limit > PLAN_MAX_TARGET_STEPS) step_limit = PLAN_MAX_TARGET_STEPS;
+  doc = yyjson_read(dags_json, strlen(dags_json), YYJSON_READ_JSON5);
+  if (!doc) {
+    plan_contract_error(out_error, "plan is not valid JSON5");
+    return -1;
+  }
+  root = yyjson_doc_get_root(doc);
+  plan = yyjson_is_obj(root) ? yyjson_obj_get(root, "plan") : NULL;
+  if (!yyjson_is_obj(plan)) {
+    plan_contract_error(out_error, "invented plan must contain a plan contract with objective, acceptance, and budget");
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  v = yyjson_obj_get(plan, "objective");
+  if (!yyjson_is_str(v) || !yyjson_get_str(v) || !yyjson_get_str(v)[0]) {
+    plan_contract_error(out_error, "plan.objective must be a non-empty string");
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  v = yyjson_obj_get(plan, "acceptance");
+  if (!yyjson_is_arr(v) || yyjson_arr_size(v) < 1) {
+    plan_contract_error(out_error, "plan.acceptance must contain at least one observable check");
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  yyjson_arr_foreach(v, idx, max, item) {
+    if (!yyjson_is_str(item) || !yyjson_get_str(item)[0]) {
+      plan_contract_error(out_error, "plan.acceptance entries must be non-empty strings");
+      yyjson_doc_free(doc);
+      return -1;
+    }
+  }
+  budget = yyjson_obj_get(plan, "budget");
+  v = yyjson_is_obj(budget) ? yyjson_obj_get(budget, "max_steps") : NULL;
+  if (yyjson_is_int(v) || yyjson_is_uint(v)) max_steps = (long)yyjson_get_sint(v);
+  if (max_steps < 1 || max_steps > step_limit) {
+    char message[160];
+    snprintf(message, sizeof(message), "plan.budget.max_steps must be within 1..%d", step_limit);
+    plan_contract_error(out_error, message);
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  steps = yyjson_obj_get(root, "dags");
+  if (!yyjson_is_arr(steps) || yyjson_arr_size(steps) < 1) {
+    plan_contract_error(out_error, "plan.dags must contain at least one DAG");
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  {
+    yyjson_val *dag;
+    size_t dag_idx, dag_max, total_steps = 0;
+    yyjson_arr_foreach(steps, dag_idx, dag_max, dag) {
+      yyjson_val *arr = yyjson_is_obj(dag) ? yyjson_obj_get(dag, "steps") : NULL;
+      if (!yyjson_is_arr(arr) || yyjson_arr_size(arr) < 1) {
+        plan_contract_error(out_error, "every planned DAG must contain at least one step");
+        yyjson_doc_free(doc);
+        return -1;
+      }
+      {
+        char reference_error[320];
+        reference_error[0] = '\0';
+        if (plan_validate_step_references(arr, reference_error, sizeof(reference_error)) != 0) {
+          plan_contract_error(out_error, reference_error);
+          yyjson_doc_free(doc);
+          return -1;
+        }
+      }
+      total_steps += yyjson_arr_size(arr);
+    }
+    if ((long)total_steps > max_steps) {
+      char message[192];
+      snprintf(message, sizeof(message), "planned DAGs total %zu steps but budget.max_steps is %ld",
+               total_steps, max_steps);
+      plan_contract_error(out_error, message);
+      yyjson_doc_free(doc);
+      return -1;
+    }
+  }
+  yyjson_doc_free(doc);
   return 0;
 }
 
@@ -266,6 +811,170 @@ static int slice_json_object(const char *llm_text, char **out_slice) {
     if (!slice) return -1;
   }
   *out_slice = slice;
+  return 0;
+}
+
+static int plan_validate_selection_contract(const char *llm_text, const agent_config_t *conf,
+                                            char *const *names, int n, int step_limit,
+                                            char **out_error) {
+  char *slice = NULL;
+  yyjson_doc *doc;
+  yyjson_val *root, *plan, *v, *budget;
+  long max_steps = 0, selected_steps = 0;
+  int i;
+  if (out_error) *out_error = NULL;
+  if (slice_json_object(llm_text, &slice) != 0)
+    return -1;
+  doc = yyjson_read(slice, strlen(slice), YYJSON_READ_JSON5);
+  free(slice);
+  if (!doc) return -1;
+  root = yyjson_doc_get_root(doc);
+  plan = yyjson_is_obj(root) ? yyjson_obj_get(root, "plan") : NULL;
+  if (!yyjson_is_obj(plan)) {
+    plan_contract_error(out_error, "catalog selection must include a plan contract with objective, acceptance, and budget");
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  v = yyjson_obj_get(plan, "objective");
+  if (!yyjson_is_str(v) || !yyjson_get_str(v)[0]) {
+    plan_contract_error(out_error, "plan.objective must be a non-empty string");
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  v = yyjson_obj_get(plan, "acceptance");
+  if (!yyjson_is_arr(v) || yyjson_arr_size(v) < 1) {
+    plan_contract_error(out_error, "plan.acceptance must contain at least one observable check");
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  budget = yyjson_obj_get(plan, "budget");
+  v = yyjson_is_obj(budget) ? yyjson_obj_get(budget, "max_steps") : NULL;
+  if (yyjson_is_int(v) || yyjson_is_uint(v)) max_steps = (long)yyjson_get_sint(v);
+  for (i = 0; i < n; i++) {
+    const dag_t *dag = config_find_dag(conf, names[i]);
+    if (dag) selected_steps += dag->step_count;
+  }
+  if (max_steps < 1 || max_steps > step_limit || selected_steps > max_steps) {
+    char message[224];
+    snprintf(message, sizeof(message),
+             "catalog plan budget.max_steps must be within %ld..%d for selected DAGs",
+             selected_steps > 0 ? selected_steps : 1, step_limit);
+    plan_contract_error(out_error, message);
+    yyjson_doc_free(doc);
+    return -1;
+  }
+  yyjson_doc_free(doc);
+  return 0;
+}
+
+static char *plan_selection_json_with_contract(const char *llm_text, char *const *names, int n) {
+  char *slice = NULL, *written = NULL;
+  yyjson_doc *doc = NULL;
+  yyjson_mut_doc *mdoc = NULL;
+  yyjson_val *root, *plan;
+  yyjson_mut_val *mroot, *mplan, *muse;
+  int i;
+  if (slice_json_object(llm_text, &slice) != 0) return NULL;
+  doc = yyjson_read(slice, strlen(slice), YYJSON_READ_JSON5);
+  free(slice);
+  if (!doc) return NULL;
+  root = yyjson_doc_get_root(doc);
+  plan = yyjson_is_obj(root) ? yyjson_obj_get(root, "plan") : NULL;
+  if (!yyjson_is_obj(plan)) {
+    yyjson_doc_free(doc);
+    return NULL;
+  }
+  mdoc = yyjson_mut_doc_new(NULL);
+  if (!mdoc) {
+    yyjson_doc_free(doc);
+    return NULL;
+  }
+  mroot = yyjson_mut_obj(mdoc);
+  yyjson_mut_doc_set_root(mdoc, mroot);
+  mplan = yyjson_val_mut_copy(mdoc, plan);
+  muse = yyjson_mut_arr(mdoc);
+  if (!mplan || !muse) goto done;
+  if (!yyjson_mut_obj_get(mplan, "schema_version"))
+    yyjson_mut_obj_add_int(mdoc, mplan, "schema_version", 1);
+  if (!yyjson_mut_obj_get(mplan, "prompt_version"))
+    yyjson_mut_obj_add_strcpy(mdoc, mplan, "prompt_version", "goal-driven-v1");
+  if (!yyjson_mut_obj_get(mplan, "plan_id")) {
+    char id[96];
+    snprintf(id, sizeof(id), "plan-%ld-%ld", (long)time(NULL), (long)getpid());
+    yyjson_mut_obj_add_strcpy(mdoc, mplan, "plan_id", id);
+  }
+  if (!yyjson_mut_obj_get(mplan, "parent_plan_id"))
+    yyjson_mut_obj_add_null(mdoc, mplan, "parent_plan_id");
+  for (i = 0; i < n; i++) yyjson_mut_arr_add_strcpy(mdoc, muse, names[i]);
+  yyjson_mut_obj_add_val(mdoc, mroot, "plan", mplan);
+  yyjson_mut_obj_add_val(mdoc, mroot, "use", muse);
+  written = yyjson_mut_write(mdoc, YYJSON_WRITE_PRETTY, NULL);
+done:
+  yyjson_mut_doc_free(mdoc);
+  yyjson_doc_free(doc);
+  return written;
+}
+
+static int plan_validate_focus_coverage(const char *dags_json, const char *user_context,
+                                        char **out_error) {
+  const char *start, *end, *p;
+  char missing[512] = {0};
+  int missing_n = 0;
+  yyjson_doc *doc;
+  yyjson_val *root, *dags, *dag;
+  size_t di, dmax, total_steps = 0;
+  if (out_error) *out_error = NULL;
+  if (!dags_json || !user_context) return 0;
+  doc = yyjson_read(dags_json, strlen(dags_json), YYJSON_READ_JSON5);
+  root = doc ? yyjson_doc_get_root(doc) : NULL;
+  dags = yyjson_is_obj(root) ? yyjson_obj_get(root, "dags") : NULL;
+  if (yyjson_is_arr(dags)) {
+    yyjson_arr_foreach(dags, di, dmax, dag) {
+      yyjson_val *steps = yyjson_is_obj(dag) ? yyjson_obj_get(dag, "steps") : NULL;
+      if (yyjson_is_arr(steps)) total_steps += yyjson_arr_size(steps);
+    }
+  }
+  if (doc) yyjson_doc_free(doc);
+  /* One-shot knowledge plans do not need repository path grounding. */
+  if (total_steps <= 1) return 0;
+  start = strstr(user_context, "focus_paths (");
+  end = start ? strstr(start, "candidate_paths (") : NULL;
+  if (!start || !end) return 0;
+  p = strchr(start, '\n');
+  while (p && p < end) {
+    const char *line = p + 1;
+    const char *nl = strchr(line, '\n');
+    char path[512];
+    size_t n;
+    if (!nl || nl > end) break;
+    if (nl - line < 3 || line[0] != '-' || line[1] != ' ') { p = nl; continue; }
+    n = (size_t)(nl - line - 2);
+    if (n > 0 && n < sizeof(path)) {
+      memcpy(path, line + 2, n);
+      path[n] = '\0';
+      if (path[0] != '(' && !strstr(dags_json, path)) {
+        size_t used = strlen(missing);
+        if (used + n + 3 < sizeof(missing)) {
+          if (used) missing[used++] = ',';
+          missing[used++] = ' ';
+          memcpy(missing + used, path, n);
+          missing[used + n] = '\0';
+        }
+        missing_n++;
+      }
+    }
+    p = nl;
+  }
+  if (missing_n > 0) {
+    if (out_error) {
+      char message[768];
+      snprintf(message, sizeof(message),
+               "plan omits %d task-matched workspace path(s): %s; add concrete inspect steps or explicitly rule them out",
+               missing_n, missing);
+      *out_error = strdup(message);
+    }
+    return -1;
+  }
   return 0;
 }
 
@@ -388,61 +1097,42 @@ char *plan_build_system_prompt(const agent_config_t *conf, int target_steps) {
   if (target_steps > PLAN_MAX_TARGET_STEPS) target_steps = PLAN_MAX_TARGET_STEPS;
   n += (size_t)snprintf(
       s + n, cap - n,
-      "You are Neo's DAG planner. Given a user task, choose how to run it.\n"
-      "Rules:\n"
-      "- Prefer selecting an existing DAG from the catalog below when it fits.\n"
-      "- Selection output (preferred):\n```json\n{\"use\":[\"catalog_name\"]}\n```\n"
-      "  (\"use\" may also be a single string.)\n"
-      "- CRITICAL: names in \"use\" MUST be DAG catalog names only "
-      "(listed below as \"DAG: <name> — ...\"). "
-      "Never put Capability Matrix tool names (e.g. date_iso, read_file, unix_wc) in \"use\". "
-      "Those belong only in invented steps with \"type\":\"tool\" and a \"tool\" field.\n"
-      "- Only invent a full dags array if no catalog entry fits.\n"
-      "- Topology is fixed after you emit it; workers do not replan.\n"
-      "- When inventing: use steps with id, type, depends_on, and type-specific fields.\n"
-      "- Allowed types: tool, llm, loop, route.\n"
-      "- Every invented step MUST set type explicitly (tool|llm|loop|route).\n"
-      "- First classify the task as knowledge or engineering.\n"
-      "- knowledge tasks (explain, compare, define, summarize, Q&A, "
-      "\"说明一下\" / \"对比一下\" style): use a short editorial pipeline of "
-      "about 4 llm steps (all tools \"off\"), chained with depends_on:\n"
-      "  1) understand — restate the question and outline comparison axes\n"
-      "  2) draft — write the full answer in the user's language\n"
-      "  3) self-check — critique gaps/errors; emit PASS or FAIL\n"
-      "  4) summarize — final polished answer for the user (stdout deliverable); "
-      "if prior step failed, revise using {{steps.draft}} and {{steps.self_check}}\n"
-      "  Optional: a route after self-check back to draft at most once on FAIL.\n"
-      "  Do not invent implement/write_file/coding work. Do not pad knowledge "
-      "graphs to %d with fake engineering roles. If soft target is 1, emit a "
-      "single llm step only.\n"
-      "- For tiny factual probes answerable by one allowlisted tool (time, hostname, "
-      "pwd, short git status): invent a 1-step {\"type\":\"tool\"} DAG "
-      "(or pick a matching catalog DAG). Do not emit {\"use\":[\"tool_name\"]}.\n"
-      "- engineering tasks (implement, fix bugs, write/edit files, scripts, "
-      "multi-tool pipelines, build features): use a small software R&D team "
-      "pipeline scaled to about %d steps.\n"
-      "  Role map (merge/split roles if N differs, but keep the phase order):\n"
-      "  1) understand requirements (llm)\n"
-      "  2-3) decompose / design (llm; optional tool)\n"
-      "  4-7) implement (llm and/or tool)\n"
-      "  8-9) verify (llm/tool); on failure route/loop back to implement or decompose "
-      "at most 2 times (use match PASS/FAIL or similar; no unbounded goto)\n"
-      "  10) summarize deliverable (llm; this should be the final useful output)\n"
-      "- Soft step target %d sizes engineering; knowledge stays ~4 unless "
-      "--steps/target is 1.\n"
-      "- tool: only use tool names from the allowlist below (or read_file, "
-      "write_file, append_file, list_dir, stat, mkdir, grep). type tool requires a tool field.\n"
-      "- llm: set prompt; tools on or off as a step field string "
-      "(\"on\"|\"off\"). Later llm prompts should reference prior outputs via "
-      "{{steps.<id>}} or {{prev}} when useful.\n"
-      "- tool args: JSON object; templates {{steps.<id>}} / {{prev}} expand like prompts.\n"
-      "- route: \"on\" template like \"{{steps.verify_id}}\"; match substring; "
-      "then/else MUST be JSON arrays of step ids.\n"
-      "- Use depends_on arrays for ordering when there is more than one step.\n"
-      "- Invented output format:\n```json\n{\"dags\":[{\"name\":\"planned\",\"steps\":["
-      "{\"id\":\"...\",\"type\":\"llm\",\"prompt\":\"...\",\"tools\":\"off\"}]}]}\n```\n\n"
+      "You are Neo's goal-driven DAG planner. Build the smallest valid plan that can prove the task is done.\n"
+      "Planning contract:\n"
+      "- Treat Workspace facts in the user message as observed read-only facts. Never invent paths, tests or tools.\n"
+      "- In multi-step engineering plans, cover task-matched focus_paths with concrete inspect/change/verify steps;\n"
+      "  if a focus path is intentionally excluded, name it in assumptions instead of silently omitting it.\n"
+      "- Prefer a fitting catalog DAG. Every response MUST include a plan contract. Catalog selection format is\n"
+      "  {\"plan\":{\"objective\":\"...\",\"constraints\":[],\"assumptions\":[],\"acceptance\":[\"...\"],"
+      "\"budget\":{\"max_steps\":N}},\"use\":[\"catalog_name\"]}.\n"
+      "- Never select the 'closest' catalog DAG. It must match the exact target, inputs, constraints and outcome.\n"
+      "  A single-file inspection DAG does not fit a task that compares multiple files or lists several artifacts.\n"
+      "  If a catalog DAG hard-codes a path/query that is absent or wrong for the task, invent a plan instead.\n"
+      "- Names in use MUST be DAG catalog names, never Capability Matrix names.\n"
+      "- Invent only when no catalog DAG fits. The topology is frozen after validation and workers do not replan.\n"
+      "- Use at most %d steps. This is a ceiling, not a target: use fewer whenever that still meets acceptance.\n"
+      "- Do not create nodes for ceremony, a fixed team, or to reach a step count. Do not pad the graph.\n"
+      "- Start by identifying the objective, observable acceptance checks, unknowns and constraints.\n"
+      "- knowledge tasks are answered directly with one llm step when possible. Add evidence/check nodes only when\n"
+      "  the question needs external data, comparison or correctness review. Never invent file-write work for Q&A.\n"
+      "- Factual probes answerable by one allowlisted tool use one tool node or a matching catalog DAG.\n"
+      "- engineering tasks normally use only the phases actually needed: inspect facts, change state, verify acceptance,\n"
+      "  then report. Merge phases into one node when one capability can do them. Use depends_on only for real data flow.\n"
+      "- If information is missing, record assumptions; use a node only if resolving the ambiguity produces useful work.\n"
+      "- Allowed step types: tool, llm, loop, route. Every step needs an explicit type and stable id.\n"
+      "- tool: use only an allowlisted capability name. args is a JSON object and may use {{steps.id}} / {{prev}}.\n"
+      "- llm: set prompt and tools (\"on\" or \"off\"); reference prior outputs only when needed.\n"
+      "- route: on template plus then/else arrays of step ids; use only for deterministic branching.\n"
+      "- Verification should produce an observable success/failure signal and avoid unbounded retries.\n"
+      "- Invented output MUST contain the same plan contract and a dags array:\n"
+      "```json\n{\"plan\":{\"objective\":\"...\",\"constraints\":[],\"assumptions\":[],"
+      "\"acceptance\":[\"observable check\"],\"budget\":{\"max_steps\":3}},"
+      "\"dags\":[{\"name\":\"planned\",\"steps\":[{\"id\":\"work\",\"type\":\"llm\","
+      "\"prompt\":\"...\",\"tools\":\"off\"}]}]}\n```\n"
+      "- The plan contract is mandatory for catalog and invented plans. acceptance must be concrete and budget.max_steps must\n"
+      "  be within 1..%d and at least the number of DAG steps.\n\n"
       "DAG catalog (prefer {\"use\":[\"name\"]}):\n",
-      target_steps, target_steps, target_steps);
+      target_steps, target_steps);
   if (plan_catalog_only_enabled(conf)) {
     n += (size_t)snprintf(
         s + n, cap - n,
@@ -684,259 +1374,353 @@ int plan_materialize_config(const agent_config_t *base, const char *dags_json,
   return 0;
 }
 
+static char *plan_build_user_message(const char *task, const char *snapshot, int catalog_only) {
+  const char *instruction = catalog_only
+      ? "CATALOG-ONLY: reply with {\"use\":[\"catalog_DAG_name\"]} only. Do not invent {\"dags\":[...]}."
+      : "Prefer a catalog DAG when it fits. Otherwise invent a minimal plan with the required plan contract. "
+        "Do not put Capability Matrix names in use.";
+  const char *facts = snapshot && snapshot[0] ? snapshot : "(workspace snapshot unavailable)";
+  size_t size = strlen(task) + strlen(facts) + strlen(instruction) + 256;
+  char *out = malloc(size);
+  if (!out) return NULL;
+  snprintf(out, size,
+           "Task:\n%s\n\nPlanning instructions:\n%s\n\n"
+           "Workspace facts (read-only snapshot; verify details with tools when needed):\n%s",
+           task, instruction, facts);
+  return out;
+}
+
+static char *plan_build_repair_message(const char *base_user, const char *error, const char *previous) {
+  const char *prev = previous ? previous : "";
+  size_t prev_len = strlen(prev);
+  size_t size;
+  char *out;
+  if (prev_len > 7000) prev_len = 7000;
+  size = strlen(base_user) + strlen(error) + prev_len + 768;
+  out = malloc(size);
+  if (!out) return NULL;
+  snprintf(out, size,
+           "%s\n\nYour previous plan was rejected before execution.\n"
+           "Validation error: %s\n"
+           "Previous output (truncated):\n%.*s\n\n"
+           "Return a complete corrected response. Preserve the user's goal, use only real catalog/capability names, "
+           "and do not add nodes merely to consume the step budget.",
+           base_user, error, (int)prev_len, prev);
+  return out;
+}
+
 int plan_run(const agent_config_t *conf, const char *task, int do_run, int quiet_plan,
              int target_steps, const char *save_path, int debug, int verbose) {
   char *sys = NULL;
+  char *snapshot = NULL;
+  char *base_user = NULL;
   char *user = NULL;
-  llm_response_t resp;
-  char *json = NULL;
   agent_config_t planned;
-  char tmp_path[256];
-  int rc = -1;
-  const char *dag_name;
-  int steps;
+  int planned_ready = 0;
+  char tmp_path[256] = {0};
+  int steps, attempt;
+  const int max_attempts = 3;
 
   if (!conf || !task || !task[0]) return -1;
   steps = plan_resolve_target_steps(conf, target_steps);
   sys = plan_build_system_prompt(conf, steps);
-  if (!sys) return -1;
-  user = malloc(strlen(task) + 256);
-  if (!user) {
+  snapshot = plan_build_workspace_snapshot(conf, task, 7000);
+  if (sys && snapshot) base_user = plan_build_user_message(task, snapshot, plan_catalog_only_enabled(conf));
+  free(snapshot);
+  if (!sys || !base_user) {
     free(sys);
+    free(base_user);
     return -1;
   }
-  snprintf(user, strlen(task) + 256,
-           "Task:\n%s\n\nPrefer {\"use\":[\"catalog_DAG_name\"]} only for names listed in the "
-           "DAG catalog. Capability/tool names must NOT appear in \"use\"; put them in "
-           "invented type:tool steps instead. If no catalog DAG fits, emit dags JSON.",
-           task);
-  if (plan_catalog_only_enabled(conf)) {
-    free(user);
-    user = malloc(strlen(task) + 320);
-    if (!user) {
+  user = base_user;
+
+  for (attempt = 1; attempt <= max_attempts; attempt++) {
+    llm_response_t resp;
+    char **use_names = NULL;
+    int use_n = 0;
+    char *json = NULL;
+    char *use_json = NULL;
+    char reason[768] = {0};
+    int candidate_ready = 0;
+    int contract_required = 1;
+
+    memset(&resp, 0, sizeof(resp));
+    memset(&planned, 0, sizeof(planned));
+    planned_ready = 0;
+    tmp_path[0] = '\0';
+    if (debug) {
+      fprintf(stderr, "neo %s: planner attempt %d/%d...\n",
+              do_run ? "run" : "plan", attempt, max_attempts);
+    }
+    if (llm_chat(conf->model.base_url, conf->model.name, conf->model.api_key,
+                 conf->model.max_tokens > 0 ? conf->model.max_tokens : 4096,
+                 conf->model.temperature, sys, user, &resp) != 0) {
+      const llm_error_t *le = llm_last_error();
+      if (le && le->message[0])
+        fprintf(stderr, "neo %s: %s\n", do_run ? "run" : "plan", le->message);
+      llm_response_free(&resp);
+      if (user && user != base_user) free(user);
+      free(base_user);
       free(sys);
       return -1;
     }
-    snprintf(user, strlen(task) + 320,
-             "Task:\n%s\n\nCATALOG-ONLY: reply with {\"use\":[\"catalog_DAG_name\"]} only. "
-             "Do not invent {\"dags\":[...]}.",
-             task);
-  }
-  if (debug) {
-    fprintf(stderr, "neo %s: calling LLM to build DAG...\n", do_run ? "run" : "plan");
-  }
-  memset(&resp, 0, sizeof(resp));
-  if (llm_chat(conf->model.base_url, conf->model.name, conf->model.api_key,
-               conf->model.max_tokens > 0 ? conf->model.max_tokens : 4096,
-               conf->model.temperature, sys, user, &resp) != 0) {
-    fprintf(stderr, "neo %s: LLM request failed\n", do_run ? "run" : "plan");
-    free(sys);
-    free(user);
-    llm_response_free(&resp);
-    return -1;
-  }
-  free(sys);
-  free(user);
 
-  {
-    char **use_names = NULL;
-    int use_n = 0;
+    /* Catalog selection is validated first; only a rejected selection enters the repair loop. */
     if (plan_extract_use(resp.data ? resp.data : "", &use_names, &use_n) == 0 && use_n > 0) {
-      int ui;
-      int n_wf = 0, n_cap = 0, n_bad = 0;
-      yyjson_mut_doc *mdoc;
-      yyjson_mut_val *mroot, *marr;
-      char *use_json = NULL;
-      llm_response_free(&resp);
+      int ui, n_wf = 0, n_cap = 0, n_bad = 0;
       for (ui = 0; ui < use_n; ui++) {
-        if (config_find_dag(conf, use_names[ui]))
-          n_wf++;
-        else if (plan_name_is_capability(conf, use_names[ui]))
-          n_cap++;
-        else
-          n_bad++;
+        if (config_find_dag(conf, use_names[ui])) n_wf++;
+        else if (plan_name_is_capability(conf, use_names[ui])) n_cap++;
+        else n_bad++;
       }
       if (n_bad > 0) {
         (void)plan_report_unknown_use_names(conf, do_run ? "run" : "plan", use_names, use_n);
-        plan_free_use(use_names, use_n);
-        return -1;
-      }
-      /* 模型把能力名误写入 use：降级为单图 tool 步，走现编 materialize 路径。 */
-      if (n_cap > 0 && n_wf == 0) {
-        if (plan_ensure_invent_allowed(conf, do_run ? "run" : "plan") != 0) {
-          plan_free_use(use_names, use_n);
-          return -1;
-        }
-        json = plan_dags_json_for_tools(use_names, use_n);
-        plan_free_use(use_names, use_n);
-        if (!json) return -1;
-        fprintf(stderr,
-                "neo %s: treating capability name(s) in \"use\" as ad-hoc tool DAG "
-                "(prefer catalog DAG or type:tool invent next time)\n",
-                do_run ? "run" : "plan");
-        goto materialize_from_json;
+        snprintf(reason, sizeof(reason),
+                 "use contains unknown catalog name(s); use only exact names from the DAG catalog");
+        goto retry_plan;
       }
       if (n_cap > 0 && n_wf > 0) {
-        char *hint = plan_format_catalog_hint(conf, 16, 240);
+        snprintf(reason, sizeof(reason),
+                 "use mixes catalog DAGs and capability names; emit a catalog use or a type:tool plan, not both");
+        goto retry_plan;
+      }
+      if (n_cap > 0) {
+        if (plan_catalog_only_enabled(conf)) {
+          snprintf(reason, sizeof(reason),
+                   "catalog-only mode forbids capability names and invented tool steps in use");
+          goto retry_plan;
+        }
+        if (plan_ensure_invent_allowed(conf, do_run ? "run" : "plan") != 0) goto retry_plan;
+        json = plan_dags_json_for_tools(use_names, use_n);
+        if (!json) {
+          snprintf(reason, sizeof(reason), "failed to synthesize tool steps from capability names");
+          goto retry_plan;
+        }
+        contract_required = 0;
+        candidate_ready = 1;
         fprintf(stderr,
-                "neo %s: \"use\" mixes catalog DAGs and capability names; "
-                "emit separate catalog use or type:tool invent instead\n",
+                "neo %s: treating capability name(s) in use as an explicit tool plan\n",
                 do_run ? "run" : "plan");
-        if (hint) {
-          fprintf(stderr, "neo %s: available catalog DAGs: %s\n", do_run ? "run" : "plan", hint);
-          free(hint);
+      } else {
+        int ui, invalid_requires = 0;
+        if (plan_validate_catalog_inputs(conf, use_names, use_n, task, reason, sizeof(reason)) != 0) {
+          fprintf(stderr, "neo %s: %s\n", do_run ? "run" : "plan", reason);
+          goto retry_plan;
         }
+        for (ui = 0; ui < use_n; ui++) {
+          const dag_t *sel = config_find_dag(conf, use_names[ui]);
+          if (sel && dag_check_requires(conf, do_run ? "run" : "plan", sel) != 0) invalid_requires = 1;
+        }
+        if (invalid_requires) {
+          snprintf(reason, sizeof(reason),
+                   "selected catalog DAG has an unavailable required capability; choose a feasible catalog DAG or invent a valid plan");
+          goto retry_plan;
+        }
+        {
+          char *selection_error = NULL;
+          if (plan_validate_selection_contract(resp.data ? resp.data : "", conf,
+                                               use_names, use_n, steps, &selection_error) != 0) {
+            snprintf(reason, sizeof(reason), "%s",
+                     selection_error ? selection_error : "catalog selection has no valid plan contract");
+            free(selection_error);
+            goto retry_plan;
+          }
+        }
+        use_json = plan_selection_json_with_contract(resp.data ? resp.data : "", use_names, use_n);
+        if (!use_json) {
+          snprintf(reason, sizeof(reason), "failed to serialize catalog selection");
+          goto retry_plan;
+        }
+        if (!quiet_plan) {
+          fputs(use_json, stdout);
+          if (use_json[strlen(use_json) - 1] != '\n') fputc('\n', stdout);
+          fflush(stdout);
+        }
+        if (save_path && save_path[0]) {
+          FILE *sf = fopen(save_path, "w");
+          if (!sf) {
+            fprintf(stderr, "neo %s: cannot write %s\n", do_run ? "run" : "plan", save_path);
+            free(use_json);
+            plan_free_use(use_names, use_n);
+            llm_response_free(&resp);
+            if (user != base_user) free(user);
+            free(base_user);
+            free(sys);
+            return -1;
+          }
+          fputs(use_json, sf);
+          fclose(sf);
+          fprintf(stderr, "neo %s: saved %s\n", do_run ? "run" : "plan", save_path);
+        }
+        fprintf(stderr, "neo %s: selected catalog DAG", do_run ? "run" : "plan");
+        for (ui = 0; ui < use_n; ui++) fprintf(stderr, " '%s'", use_names[ui]);
+        fprintf(stderr, "\n");
+        if (verbose)
+          fprintf(stderr, "neo %s: plan_path=use catalog_only=%d\n", do_run ? "run" : "plan",
+                  plan_catalog_only_enabled(conf));
+        if (do_run) {
+          for (ui = 0; ui < use_n; ui++) {
+            char *out = NULL;
+            fprintf(stderr, "neo run: executing catalog DAG '%s'\n", use_names[ui]);
+            if (dag_run(conf, use_names[ui], &out, verbose) != 0) {
+              fprintf(stderr, "neo run: DAG run failed\n");
+              free(out);
+              free(use_json);
+              plan_free_use(use_names, use_n);
+              llm_response_free(&resp);
+              if (user != base_user) free(user);
+              free(base_user);
+              free(sys);
+              return -1;
+            }
+            if (out) {
+              fputs(out, stdout);
+              if (out[0] && out[strlen(out) - 1] != '\n') fputc('\n', stdout);
+              free(out);
+            }
+          }
+        }
+        free(use_json);
         plan_free_use(use_names, use_n);
-        return -1;
+        llm_response_free(&resp);
+        if (user != base_user) free(user);
+        free(base_user);
+        free(sys);
+        return 0;
       }
-      mdoc = yyjson_mut_doc_new(NULL);
-      mroot = yyjson_mut_obj(mdoc);
-      yyjson_mut_doc_set_root(mdoc, mroot);
-      marr = yyjson_mut_arr(mdoc);
-      for (ui = 0; ui < use_n; ui++) yyjson_mut_arr_add_str(mdoc, marr, use_names[ui]);
-      yyjson_mut_obj_add_val(mdoc, mroot, "use", marr);
-      use_json = yyjson_mut_write(mdoc, YYJSON_WRITE_PRETTY, NULL);
-      yyjson_mut_doc_free(mdoc);
-      if (!use_json) {
-        plan_free_use(use_names, use_n);
-        return -1;
+    }
+
+    if (!candidate_ready) {
+      if (plan_ensure_invent_allowed(conf, do_run ? "run" : "plan") != 0) {
+        snprintf(reason, sizeof(reason),
+                 "catalog-only mode is active; select an existing catalog DAG instead of inventing one");
+        goto retry_plan;
       }
-      /* plan 与 run 均预检：选中 catalog 图但缺 requires 则失败（不静默选型）。 */
-      for (ui = 0; ui < use_n; ui++) {
-        const dag_t *sel = config_find_dag(conf, use_names[ui]);
-        if (sel && dag_check_requires(conf, do_run ? "run" : "plan", sel) != 0) {
-          free(use_json);
-          plan_free_use(use_names, use_n);
-          return -1;
+      if (plan_extract_dags_json(resp.data ? resp.data : "", &json) != 0) {
+        snprintf(reason, sizeof(reason),
+                 "could not extract a complete JSON plan with a dags array from the response");
+        goto retry_plan;
+      }
+      if (contract_required) {
+        char *contract_error = NULL;
+        if (plan_validate_contract(json, steps, &contract_error) != 0) {
+          snprintf(reason, sizeof(reason), "%s", contract_error ? contract_error : "invalid plan contract");
+          free(contract_error);
+          goto retry_plan;
+        }
+        {
+          char *coverage_error = NULL;
+          if (plan_validate_focus_coverage(json, base_user, &coverage_error) != 0) {
+            snprintf(reason, sizeof(reason), "%s",
+                     coverage_error ? coverage_error : "plan omits task-matched workspace paths");
+            free(coverage_error);
+            goto retry_plan;
+          }
         }
       }
+      candidate_ready = 1;
+    }
+
+    if (candidate_ready) {
+      if (plan_materialize_config(conf, json, &planned, tmp_path, sizeof(tmp_path)) != 0) {
+        snprintf(reason, sizeof(reason),
+                 "planned DAG failed config/materialization validation; fix step types, dependencies, routes or templates");
+        goto retry_plan;
+      }
+      planned_ready = 1;
       if (!quiet_plan) {
-        fputs(use_json, stdout);
-        if (use_json[0] && use_json[strlen(use_json) - 1] != '\n') fputc('\n', stdout);
+        fputs(json, stdout);
+        if (json[0] && json[strlen(json) - 1] != '\n') fputc('\n', stdout);
         fflush(stdout);
       }
       if (save_path && save_path[0]) {
         FILE *sf = fopen(save_path, "w");
         if (!sf) {
           fprintf(stderr, "neo %s: cannot write %s\n", do_run ? "run" : "plan", save_path);
-          free(use_json);
-          plan_free_use(use_names, use_n);
-          return -1;
+          snprintf(reason, sizeof(reason), "validated plan could not be saved to the requested path");
+          goto retry_plan;
         }
-        fputs(use_json, sf);
+        fputs(json, sf);
         fclose(sf);
         fprintf(stderr, "neo %s: saved %s\n", do_run ? "run" : "plan", save_path);
       }
-      fprintf(stderr, "neo %s: selected catalog DAG", do_run ? "run" : "plan");
-      for (ui = 0; ui < use_n; ui++) fprintf(stderr, " '%s'", use_names[ui]);
-      fprintf(stderr, "\n");
-      if (verbose)
-        fprintf(stderr, "neo %s: plan_path=use catalog_only=%d\n", do_run ? "run" : "plan",
-                plan_catalog_only_enabled(conf));
+      if (verbose || debug)
+        fprintf(stderr, "neo: plan ok steps=%d attempt=%d\n", planned.dags[0].step_count, attempt);
+      fprintf(stderr, "neo %s: validated DAG '%s' (%d steps)\n", do_run ? "run" : "plan",
+              planned.dags[0].name ? planned.dags[0].name : "?",
+              planned.dags[0].step_count);
+      neo_events_emit("dag_materialized", 1, 0,
+                      planned.dags[0].name ? planned.dags[0].name : "");
       if (do_run) {
-        for (ui = 0; ui < use_n; ui++) {
-          char *out = NULL;
-          fprintf(stderr, "neo run: executing catalog DAG '%s'\n", use_names[ui]);
-          if (dag_run(conf, use_names[ui], &out, verbose) != 0) {
-            fprintf(stderr, "neo run: DAG run failed\n");
-            free(out);
-            free(use_json);
-            plan_free_use(use_names, use_n);
-            return -1;
-          }
-          if (out) {
-            fputs(out, stdout);
-            if (out[0] && out[strlen(out) - 1] != '\n') fputc('\n', stdout);
-            free(out);
-          }
+        char *out = NULL;
+        fprintf(stderr, "neo run: executing DAG '%s'\n",
+                planned.dags[0].name ? planned.dags[0].name : "?");
+        if (dag_run(&planned, planned.dags[0].name, &out, verbose) != 0) {
+          fprintf(stderr, "neo run: DAG run failed\n");
+          free(out);
+          config_free(&planned);
+          if (tmp_path[0]) unlink(tmp_path);
+          free(json);
+          llm_response_free(&resp);
+          if (user != base_user) free(user);
+          free(base_user);
+          free(sys);
+          return -1;
+        }
+        if (out) {
+          fputs(out, stdout);
+          if (out[0] && out[strlen(out) - 1] != '\n') fputc('\n', stdout);
+          free(out);
         }
       }
-      free(use_json);
-      plan_free_use(use_names, use_n);
-      return 0;
-    }
-    plan_free_use(use_names, use_n);
-  }
-
-  if (plan_ensure_invent_allowed(conf, do_run ? "run" : "plan") != 0) {
-    llm_response_free(&resp);
-    return -1;
-  }
-
-  if (plan_extract_dags_json(resp.data ? resp.data : "", &json) != 0) {
-    fprintf(stderr, "neo %s: could not extract dags JSON from model output\n",
-            do_run ? "run" : "plan");
-    if (debug && resp.data) fprintf(stderr, "--- raw ---\n%s\n", resp.data);
-    llm_response_free(&resp);
-    return -1;
-  }
-  llm_response_free(&resp);
-
-materialize_from_json:
-
-  if (plan_ensure_invent_allowed(conf, do_run ? "run" : "plan") != 0) {
-    free(json);
-    return -1;
-  }
-  if (verbose)
-    fprintf(stderr, "neo %s: plan_path=invent catalog_only=%d\n", do_run ? "run" : "plan",
-            plan_catalog_only_enabled(conf));
-
-  if (!quiet_plan) {
-    fputs(json, stdout);
-    if (json[0] && json[strlen(json) - 1] != '\n') fputc('\n', stdout);
-    fflush(stdout);
-  }
-
-  if (save_path && save_path[0]) {
-    FILE *sf = fopen(save_path, "w");
-    if (!sf) {
-      fprintf(stderr, "neo %s: cannot write %s\n", do_run ? "run" : "plan", save_path);
-      free(json);
-      return -1;
-    }
-    fputs(json, sf);
-    fclose(sf);
-    fprintf(stderr, "neo %s: saved %s\n", do_run ? "run" : "plan", save_path);
-  }
-
-  tmp_path[0] = '\0';
-  if (plan_materialize_config(conf, json, &planned, tmp_path, sizeof(tmp_path)) != 0) {
-    fprintf(stderr, "neo %s: planned DAG failed validation/load\n", do_run ? "run" : "plan");
-    fprintf(stderr, "--- planned JSON ---\n%s", json);
-    if (json[0] && json[strlen(json) - 1] != '\n') fputc('\n', stderr);
-    fprintf(stderr, "--- end ---\n");
-    free(json);
-    return -1;
-  }
-  if (verbose || debug)
-    fprintf(stderr, "neo: plan ok steps=%d\n", planned.dags[0].step_count);
-  fprintf(stderr, "neo %s: validated DAG '%s' (%d steps)\n", do_run ? "run" : "plan",
-          planned.dags[0].name ? planned.dags[0].name : "?",
-          planned.dags[0].step_count);
-  dag_name = planned.dags[0].name;
-
-  if (do_run) {
-    char *out = NULL;
-    fprintf(stderr, "neo run: executing DAG '%s'\n", dag_name);
-    if (dag_run(&planned, dag_name, &out, verbose) != 0) {
-      fprintf(stderr, "neo run: DAG run failed\n");
-      free(out);
       config_free(&planned);
       if (tmp_path[0]) unlink(tmp_path);
       free(json);
+      plan_free_use(use_names, use_n);
+      llm_response_free(&resp);
+      if (user != base_user) free(user);
+      free(base_user);
+      free(sys);
+      return 0;
+    }
+
+  retry_plan:
+    plan_free_use(use_names, use_n);
+    free(use_json);
+    free(json);
+    if (planned_ready) {
+      config_free(&planned);
+      if (tmp_path[0]) unlink(tmp_path);
+    }
+    if (attempt >= max_attempts) {
+      fprintf(stderr, "neo %s: planner failed after %d attempts: %s\n",
+              do_run ? "run" : "plan", max_attempts,
+              reason[0] ? reason : "unknown planning error");
+      neo_events_emit("plan_failed", 0, 0, reason);
+      llm_response_free(&resp);
+      if (user != base_user) free(user);
+      free(base_user);
+      free(sys);
       return -1;
     }
-    if (out) {
-      fputs(out, stdout);
-      if (out[0] && out[strlen(out) - 1] != '\n') fputc('\n', stdout);
-      free(out);
+    {
+      char *repair = plan_build_repair_message(base_user, reason, resp.data ? resp.data : "");
+      fprintf(stderr, "neo %s: validation failed, repairing plan (%d/%d): %s\n",
+              do_run ? "run" : "plan", attempt, max_attempts - 1, reason);
+      neo_events_emit("plan_repair", 1, 0, reason);
+      llm_response_free(&resp);
+      if (user != base_user) free(user);
+      if (!repair) {
+        free(base_user);
+        free(sys);
+        return -1;
+      }
+      user = repair;
     }
   }
 
-  config_free(&planned);
-  if (tmp_path[0]) unlink(tmp_path);
-  free(json);
-  rc = 0;
-  return rc;
+  if (user && user != base_user) free(user);
+  free(base_user);
+  free(sys);
+  return -1;
 }

@@ -205,41 +205,46 @@ neo run: DAG 'foo' missing required capability 'bar' (not in Capability Matrix o
 
 Planner **优先**输出 `{"use":["catalog_name"]}` 选用目录中的图；没有合适的再现编 `{"dags":[...]}`。执行期仍是确定性 runner。
 
-由 LLM **一次性**选型或生成冻结的 DAG；执行期不重规划。
+由 LLM **一次性**选型或生成冻结的 DAG；执行期不重规划。规划增强、动态子图与持续流的实施拆分见 [`superpowers/plans/2026-12-20-dag-planning-todo.md`](superpowers/plans/2026-12-20-dag-planning-todo.md)。
 
-### 默认：按任务类型规划
+### 默认：目标契约驱动的规划
 
-Planner 先区分任务类型（prompt 约定，软目标默认仍为 **10**）：
+Planner 在生成图之前获得当前工作区的只读文件名快照，包括 branch、项目入口和相关候选路径；快照不读取文件正文，也不跟随符号链接。模型必须区分已观察事实、用户约束和假设。
 
-| 类型 | 典型问法 | DAG |
-|------|----------|-----|
-| **知识 / 问答** | 说明、对比、解释、定义 | 约 **4** 步编辑流水线（全 `llm` + `tools: "off"`）：理解 → 起草 → 自检 → 终稿；禁止虚构写文件/实现。`--steps 1` 时才单步 |
-| **工程** | 实现、改代码、多工具流水线 | 约 N 步「研发团队」流水线（可用 `--steps` 缩放） |
+规划目标是“满足验收条件的最小 DAG”。`--steps` 现在是步骤预算上限，不是要凑满的节点数：
 
-知识类角色：
+| 任务 | 规划方式 |
+|------|----------|
+| 可直接回答的知识 / 问答 | 1 个 `llm` 节点、`tools: "off"` |
+| 需要外部事实或复核的问题 | 仅为真实证据与检查增加节点 |
+| 简单能力调用 | 1 个允许的 `tool` 节点或精确匹配的 catalog DAG |
+| 工程任务 | 按实际需要组合检查、变更、验证与汇报；一个节点能完成就不拆成多个 |
 
-1. **understand** — 复述问题与对比维度  
-2. **draft** — 写出完整回答  
-3. **self-check** — 挑错；输出 `PASS`/`FAIL`（可选 `route` 回 draft 至多 1 次）  
-4. **summarize** — 面向用户的终稿（stdout）
+现编计划必须带 `plan` 契约：
 
-工程流水线角色（合并/拆分以贴合 N，保留阶段顺序）：
+```json
+{
+  "plan": {
+    "objective": "可验证目标",
+    "constraints": ["只读", "不修改文件"],
+    "assumptions": [],
+    "acceptance": ["列出 README 与配置的实际差异"],
+    "budget": { "max_steps": 3 }
+  },
+  "dags": [{ "name": "planned", "steps": [] }]
+}
+```
 
-1. 理解业务需求  
-2–3. 分解 / 设计  
-4–7. 实现  
-8–9. 验证（失败可用 `route`/`loop` **最多回跳 2 次**到实现或分解）  
-10. 总结输出  
+校验失败的计划不会执行。JSON 无法提取、缺少目标契约、预算超限、catalog 选择与任务输入不匹配、材料化失败时，会把具体错误反馈给 planner 并自动修复；初次规划加重修最多调用 3 次。最终计划写入 `plan_id`、`prompt_version: "goal-driven-v1"`、`schema_version` 和 `parent_plan_id`。
 
-验证信号建议用子串如 `PASS` / `FAIL` 供 `route` 匹配。不整图重 plan。
+只有 catalog DAG 的完整输入、约束和产出都与任务精确匹配时才能选型；不能仅因“最接近”而使用固定路径的单文件 DAG。规划后执行期拓扑仍冻结。
 
-软目标步数（工程按 N 缩放；知识默认 ~4，勿用假工程角色注水到 10）：
+示例：
 
 ```bash
-./neo run "对比一下 VxWorks 与 Linux"          # 知识：约 4 步编辑流
-./neo run --steps 1 "对比一下 VxWorks 与 Linux" # 强制单步
-./neo run --steps 12 "把任务拆成多步流水线"   # 工程：放大团队 DAG
-./neo plan --steps 3 "尽量短的团队 DAG"
+./neo run "用一句话说明 Policy 是什么"             # 通常规划为 1 个 LLM 节点
+./neo run --steps 12 "完成这个多阶段工程任务"    # 12 是上限，不会强制生成 12 个节点
+./neo plan --steps 3 "比较两份文件并输出差异"
 ```
 
 配置可选：
@@ -248,7 +253,7 @@ Planner 先区分任务类型（prompt 约定，软目标默认仍为 **10**）�
 { plan: { target_steps: 10, catalog_only: false } }
 ```
 
-优先级：`--steps` > `plan.target_steps` > 默认 10（上限 32）。
+优先级：`--steps` > `plan.target_steps` > 默认 10；值仍夹紧到 1..32，但现在表示 `budget.max_steps` 的上限。
 
 ### catalog-only（半硬）
 
