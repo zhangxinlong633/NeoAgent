@@ -69,6 +69,9 @@
     // http_fetch_enabled: true,
     // http_allow_hosts: "baidu.com,www.baidu.com",
     // http_fetch_max_bytes: 65536,
+    // Optional public web tools. Both default off. web_fetch rejects private addresses.
+    // web_search_enabled: true,
+    // web_fetch_enabled: true,
 
     // Optional Blender MCP (stdio) — NOT on by default. Needs local Blender + addon
     // (e.g. community bridge https://github.com/ahujasid/blender-mcp via `uvx blender-mcp`).

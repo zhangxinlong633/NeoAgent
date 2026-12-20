@@ -13,7 +13,7 @@ NEO_SHARE ?= $(PREFIX)/share/neo
 INSTALL ?= install
 INCLUDES = -Isrc/core -Isrc/llm -Isrc/capability -Isrc/dag -Isrc/memory -Isrc/vendor
 CFLAGS  = -O2 -Wall -Wextra $(INCLUDES)
-LDFLAGS = -lm
+LDFLAGS = -lm -lz
 BENCH_PYTHON ?= $(shell command -v python3.14 2>/dev/null || command -v python3)
 # τ²-bench 需在其自带 virtualenv 中运行（安装步骤见 tests/README.md）。
 TAU2_PYTHON ?= $(HOME)/.cache/neo-benchmarks/tau2-bench/.venv/bin/python
@@ -29,6 +29,7 @@ SRC = \
 	src/core/neo_events.c \
 	src/llm/llm.c \
 	src/capability/agent_tools.c \
+	src/capability/doc_read.c \
 	src/capability/command_tools.c \
 	src/capability/capability_matrix.c \
 	src/capability/capability_dir.c \
@@ -121,6 +122,7 @@ $(TEST_PARSE_DAG): tests/test_parse_dags.c src/core/config.c src/capability/capa
 		src/capability/capability_dir.c src/capability/command_tools.c src/dag/dag_dir.c src/vendor/yyjson.c
 
 TEST_DAG_SRCS = src/dag/dag.c src/dag/dag_dir.c src/capability/agent_tools.c \
+	src/capability/doc_read.c \
 	src/capability/command_tools.c src/core/config.c src/core/neo_events.c $(TEST_HTTP) src/llm/llm.c \
 	src/capability/capability_matrix.c src/capability/capability_dir.c src/capability/mcp_stdio.c \
 	src/capability/tool_guard.c \
@@ -154,11 +156,11 @@ $(TEST_PLAN): tests/test_plan_extract.c src/dag/plan.c $(TEST_DAG_SRCS)
 TEST_CAP_MATRIX = tests/test_capability_matrix
 $(TEST_CAP_MATRIX): tests/test_capability_matrix.c src/capability/capability_matrix.c \
 		src/capability/capability_dir.c src/dag/dag_dir.c src/capability/mcp_stdio.c \
-		src/core/config.c src/core/neo_events.c $(TEST_HTTP) src/capability/agent_tools.c src/capability/command_tools.c \
+		src/core/config.c src/core/neo_events.c $(TEST_HTTP) src/capability/agent_tools.c src/capability/doc_read.c src/capability/command_tools.c \
 		src/capability/tool_guard.c src/llm/llm.c src/memory/neo_memory.c src/memory/neo_embed.c $(TEST_VENDOR)
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_capability_matrix.c src/capability/capability_matrix.c \
 		src/capability/capability_dir.c src/dag/dag_dir.c src/capability/mcp_stdio.c \
-		src/core/config.c src/core/neo_events.c $(TEST_HTTP) src/capability/agent_tools.c src/capability/command_tools.c \
+		src/core/config.c src/core/neo_events.c $(TEST_HTTP) src/capability/agent_tools.c src/capability/doc_read.c src/capability/command_tools.c \
 		src/capability/tool_guard.c src/llm/llm.c src/memory/neo_memory.c src/memory/neo_embed.c $(TEST_VENDOR) $(LDFLAGS)
 
 TEST_NEO_EVENTS = tests/test_neo_events
@@ -215,6 +217,7 @@ test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TE
 	./tests/cli_capability_matrix.sh
 	python3 tests/test_plan_repair.py
 	python3 tests/test_tool_hist_compact.py
+	python3 tests/test_session_tool_digest.py
 
 test-cli: neo
 	./tests/cli_capability_matrix.sh

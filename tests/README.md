@@ -56,6 +56,6 @@ cd ~/.cache/neo-benchmarks/swebench
 
 `make test-bench-gaia` 用 `tests/test_bench_gaia.py` 跑 GAIA validation 的纯文本子集：无附件，或附件为 txt/csv/json/py/xml/md 等文本文件。数据下载到 `~/.cache/neo-benchmarks/gaia`，不进入仓库。Neo 可用文件工具和基准命令 `fetch_url`（`tests/fixtures/bin/gaia_fetch.py`）；`shell_enabled` 保持关闭。判分使用 GAIA 官方 `question_scorer`。该结果**不能**与 GAIA 榜单直接比较：Neo 没有搜索引擎，也不跑图片、音频、PDF 和表格题。数据集受 Hugging Face 门禁保护，需先在 [gaia-benchmark/GAIA](https://huggingface.co/datasets/gaia-benchmark/GAIA) 接受条款，并设置 `HF_TOKEN` 或执行 `huggingface-cli login`。系统 Python 需能读取 parquet（`pandas`）。
 
-`make test` 还会跑 `tests/test_tool_hist_compact.py`：用本地 OpenAI 兼容 mock 强制检查每条 `tool` 消息都能对上先前的 `tool_calls`，防止历史压缩把工具结果切成孤儿消息。
+`make test` 还会跑 `tests/test_tool_hist_compact.py`：用本地 OpenAI 兼容 mock 强制检查每条 `tool` 消息都能对上先前的 `tool_calls`，防止历史压缩把工具结果切成孤儿消息。`tests/test_session_tool_digest.py` 检查 `-S` 续聊能看到上一轮的工具结果，且这段摘要不会印到屏幕回复里。
 
 编写或修改矩阵 / workflow 相关行为后，应保证本目录测试通过，且勿对 `make test` 盲目管道截断以致误判挂起。

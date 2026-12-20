@@ -6,6 +6,7 @@
 #include "capability_dir.h"
 #include "capability_matrix.h"
 #include "command_tools.h"
+#include "doc_read.h"
 #include "mcp_stdio.h"
 #include "neo_events.h"
 #include "neo_http.h"
@@ -24,6 +25,8 @@
 #include <regex.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <netdb.h>
+#include <arpa/inet.h>
 #endif
 
 #define NEO_MAX_TOOLS_PER_TURN 16
@@ -556,6 +559,203 @@ static int tool_http_get(const agent_config_t *conf, const char *args_json, NeoB
   if (hr.body && hr.body_len > 0) neo_buf_append(result, hr.body, hr.body_len);
   if (max_bytes > 0 && hr.body_len >= max_bytes) neo_buf_append(result, "\n...[truncated]", 0);
   neo_http_response_free(&hr);
+  return 0;
+}
+
+static int host_is_public(const char *host) {
+  struct addrinfo hints, *res = NULL, *rp;
+  int ok = 0;
+  if (!host || !host[0]) return 0;
+  if (strcasecmp(host, "localhost") == 0) return 0;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_socktype = SOCK_STREAM;
+  if (getaddrinfo(host, "443", &hints, &res) != 0) return 0;
+  for (rp = res; rp; rp = rp->ai_next) {
+    if (rp->ai_family == AF_INET) {
+      unsigned ip = ntohl(((struct sockaddr_in *)rp->ai_addr)->sin_addr.s_addr);
+      unsigned a = ip >> 24, b = (ip >> 16) & 255;
+      if (a == 0 || a == 10 || a == 127 || (a == 169 && b == 254) ||
+          (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || a >= 224)
+        continue;
+      ok = 1;
+      break;
+    }
+    if (rp->ai_family == AF_INET6) {
+      const unsigned char *b = ((struct sockaddr_in6 *)rp->ai_addr)->sin6_addr.s6_addr;
+      int loop = 1, i;
+      for (i = 0; i < 15; i++) if (b[i]) loop = 0;
+      if (loop && b[15] == 1) continue;
+      if ((b[0] & 0xfe) == 0xfc) continue;
+      if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) continue;
+      ok = 1;
+      break;
+    }
+  }
+  freeaddrinfo(res);
+  return ok;
+}
+
+static void url_encode_query(const char *in, char *out, size_t cap) {
+  static const char *hex = "0123456789ABCDEF";
+  size_t n = 0;
+  for (; in && *in && n + 4 < cap; in++) {
+    unsigned char c = (unsigned char)*in;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '_' || c == '.' || c == '~') {
+      out[n++] = (char)c;
+    } else if (c == ' ') {
+      out[n++] = '+';
+    } else {
+      out[n++] = '%';
+      out[n++] = hex[c >> 4];
+      out[n++] = hex[c & 15];
+    }
+  }
+  out[n] = '\0';
+}
+
+static int url_decode_inplace(char *s) {
+  char *r = s, *w = s;
+  while (*r) {
+    if (*r == '%' && isxdigit((unsigned char)r[1]) && isxdigit((unsigned char)r[2])) {
+      char hex[3] = {r[1], r[2], 0};
+      *w++ = (char)strtol(hex, NULL, 16);
+      r += 3;
+    } else if (*r == '+') {
+      *w++ = ' ';
+      r++;
+    } else {
+      *w++ = *r++;
+    }
+  }
+  *w = '\0';
+  return 0;
+}
+
+/* 从 DuckDuckGo HTML 结果里抽出标题和链接。页面结构变了就少给几条，不编造结果。 */
+static void search_collect(const char *html, NeoBuf *result) {
+  const char *p = html;
+  int n = 0;
+  while (p && n < 8) {
+    const char *hit = strstr(p, "result__a");
+    const char *href, *gt, *end, *uddg;
+    char url[1024], title[300];
+    size_t tlen;
+    if (!hit) break;
+    href = strstr(hit, "href=\"");
+    if (!href) break;
+    href += 6;
+    end = strchr(href, '"');
+    if (!end || (size_t)(end - href) >= sizeof(url)) break;
+    memcpy(url, href, (size_t)(end - href));
+    url[end - href] = '\0';
+    uddg = strstr(url, "uddg=");
+    if (uddg) {
+      char *amp;
+      memmove(url, uddg + 5, strlen(uddg + 5) + 1);
+      amp = strchr(url, '&');
+      if (amp) *amp = '\0';
+      url_decode_inplace(url);
+    }
+    gt = strchr(end, '>');
+    if (!gt) break;
+    end = strstr(gt + 1, "</a>");
+    if (!end) break;
+    tlen = (size_t)(end - gt - 1);
+    if (tlen >= sizeof(title)) tlen = sizeof(title) - 1;
+    memcpy(title, gt + 1, tlen);
+    title[tlen] = '\0';
+    neo_buf_append(result, title, 0);
+    neo_buf_append(result, "\n", 0);
+    neo_buf_append(result, url, 0);
+    neo_buf_append(result, "\n\n", 0);
+    n++;
+    p = end + 4;
+  }
+  if (n == 0) neo_buf_append(result, "ERROR: no search results parsed", 0);
+}
+
+static int tool_web_search(const agent_config_t *conf, const char *args_json, NeoBuf *result) {
+  char query[512], encoded[1536], url[1800];
+  neo_http_response_t hr;
+  if (!conf->tools.web_search_enabled)
+    return neo_buf_append(result, "ERROR: web_search disabled (set web_search_enabled: true)", 0);
+  if (extract_string_field(args_json, "query", query, sizeof(query)) != 0 || !query[0])
+    return neo_buf_append(result, "ERROR: missing query", 0);
+  url_encode_query(query, encoded, sizeof(encoded));
+  snprintf(url, sizeof(url), "https://html.duckduckgo.com/html/?q=%s", encoded);
+  memset(&hr, 0, sizeof(hr));
+  if (neo_http_get(url, 262144, 30, &hr) != 0 || !hr.body) {
+    neo_http_response_free(&hr);
+    return neo_buf_append(result, "ERROR: web_search request failed", 0);
+  }
+  search_collect(hr.body, result);
+  neo_http_response_free(&hr);
+  return 0;
+}
+
+static int tool_web_fetch(const agent_config_t *conf, const char *args_json, NeoBuf *result) {
+  char urlbuf[2048], cur[2048], next[2048], host[256];
+  neo_http_response_t hr;
+  size_t max_bytes;
+  int hop;
+  if (!conf->tools.web_fetch_enabled)
+    return neo_buf_append(result, "ERROR: web_fetch disabled (set web_fetch_enabled: true)", 0);
+  if (extract_string_field(args_json, "url", urlbuf, sizeof(urlbuf)) != 0)
+    return neo_buf_append(result, "ERROR: missing url", 0);
+  max_bytes = (size_t)(conf->tools.http_fetch_max_bytes > 0 ? conf->tools.http_fetch_max_bytes : 262144);
+  snprintf(cur, sizeof(cur), "%s", urlbuf);
+  for (hop = 0;; hop++) {
+    if (url_https_extract_host(cur, host, sizeof(host)) != 0)
+      return neo_buf_append(result, "ERROR: url must be https://hostname/...", 0);
+    /* 搜索和任意抓取不能变成打内网的跳板。 */
+    if (!host_is_public(host))
+      return neo_buf_append(result, "ERROR: host is not a public address", 0);
+    memset(&hr, 0, sizeof(hr));
+    if (neo_http_get(cur, max_bytes, 30, &hr) != 0) {
+      neo_http_response_free(&hr);
+      return neo_buf_append(result, "ERROR: http request failed", 0);
+    }
+    if (hr.status < 300 || hr.status >= 400 || !hr.location) break;
+    if (hop >= HTTP_MAX_REDIRECTS) {
+      neo_http_response_free(&hr);
+      return neo_buf_append(result, "ERROR: too many redirects (limit 3)", 0);
+    }
+    if (http_resolve_location(cur, hr.location, next, sizeof(next)) != 0) {
+      neo_http_response_free(&hr);
+      return neo_buf_append(result, "ERROR: cannot follow redirect", 0);
+    }
+    snprintf(cur, sizeof(cur), "%s", next);
+    neo_http_response_free(&hr);
+  }
+  neo_buf_append(result, "HTTP ", 0);
+  {
+    char nb[40];
+    snprintf(nb, sizeof(nb), "%ld\n", hr.status);
+    neo_buf_append(result, nb, 0);
+  }
+  if (hr.body && hr.body_len > 0) neo_buf_append(result, hr.body, hr.body_len);
+  if (max_bytes > 0 && hr.body_len >= max_bytes) neo_buf_append(result, "\n...[truncated]", 0);
+  neo_http_response_free(&hr);
+  return 0;
+}
+
+static int tool_read_document(const agent_config_t *conf, const char *root_real, const char *args_json,
+                              NeoBuf *result) {
+  char rel[PATH_MAX], full[PATH_MAX];
+  char *text = NULL;
+  size_t len = 0;
+  int cap = conf->tools.max_read_bytes > 0 ? conf->tools.max_read_bytes : 262144;
+  if (extract_string_field(args_json, "path", rel, sizeof(rel)) != 0)
+    return neo_buf_append(result, "ERROR: missing path", 0);
+  if (resolve_under_root(root_real, rel, full, sizeof(full)) != 0) {
+    append_path_denied(result, root_real, rel);
+    return 0;
+  }
+  if (neo_doc_read(full, cap, &text, &len) != 0 && !text)
+    return neo_buf_append(result, "ERROR: document read failed", 0);
+  neo_buf_append(result, text ? text : "", len);
+  free(text);
   return 0;
 }
 
@@ -2366,6 +2566,74 @@ char *neo_tool_outputs_joined(void) {
   return buf;
 }
 
+#define NEO_SESSION_TOOL_OUT_MAX 600
+#define NEO_SESSION_DIGEST_MAX 6000
+
+char *neo_tool_session_digest(void) {
+  size_t cap = 64, len = 0;
+  int i;
+  char *buf;
+  if (g_tool_trace_n <= 0) return NULL;
+  buf = malloc(cap);
+  if (!buf) return NULL;
+  buf[0] = '\0';
+  for (i = 0; i < g_tool_trace_n; i++) {
+    const char *name = g_tool_trace[i] ? g_tool_trace[i] : "?";
+    const char *out = g_tool_out[i] ? g_tool_out[i] : "";
+    size_t out_len = strlen(out);
+    size_t keep = out_len > NEO_SESSION_TOOL_OUT_MAX ? NEO_SESSION_TOOL_OUT_MAX : out_len;
+    size_t need = strlen(name) + keep + 8;
+    if (len + need + 32 >= NEO_SESSION_DIGEST_MAX) {
+      const char *more = "\n...[earlier tool results truncated]";
+      size_t ml = strlen(more);
+      if (len + ml + 1 > cap) {
+        char *grown = realloc(buf, len + ml + 1);
+        if (!grown) break;
+        buf = grown;
+      }
+      memcpy(buf + len, more, ml + 1);
+      return buf;
+    }
+    if (len + need + 1 > cap) {
+      char *grown = realloc(buf, len + need + 1);
+      if (!grown) {
+        free(buf);
+        return NULL;
+      }
+      buf = grown;
+      cap = len + need + 1;
+    }
+    len += (size_t)snprintf(buf + len, cap - len, "%s%s\n", i ? "\n" : "", name);
+    memcpy(buf + len, out, keep);
+    len += keep;
+    if (keep < out_len) {
+      memcpy(buf + len, "...", 3);
+      len += 3;
+    }
+    buf[len] = '\0';
+  }
+  return buf;
+}
+
+char *neo_session_with_tool_digest(const char *assistant) {
+  char *digest;
+  char *out;
+  size_t n;
+  if (!assistant) assistant = "";
+  digest = neo_tool_session_digest();
+  if (!digest) return strdup(assistant);
+  n = strlen(assistant) + strlen(digest) + 64;
+  out = malloc(n);
+  if (!out) {
+    free(digest);
+    return strdup(assistant);
+  }
+  /* 摘要挂在助手正文后面，下一轮当普通历史读入；用户看到的仍是原始回复。 */
+  snprintf(out, n, "%s\n\n[tool results from this turn]\n%s", assistant, digest);
+  free(digest);
+  return out;
+}
+
 /* 从参数 JSON 取出最有用的一个字段，供终端一行显示。不打印文件正文。 */
 static void tool_arg_brief(const char *args, char *out, size_t n) {
   static const char *keys[] = {"path", "source", "symbol", "pattern", "name", "url", NULL};
@@ -2414,14 +2682,15 @@ static const char *tool_line_color(const char *name) {
   if (!tool_stderr_color_ok() || !name) return "";
   if (strcmp(name, "read_file") == 0 || strcmp(name, "list_dir") == 0 ||
       strcmp(name, "grep") == 0 || strcmp(name, "glob") == 0 || strcmp(name, "stat") == 0 ||
-      strcmp(name, "outline") == 0)
+      strcmp(name, "outline") == 0 || strcmp(name, "read_document") == 0)
     return "\033[34m";
   if (strcmp(name, "write_file") == 0 || strcmp(name, "append_file") == 0 ||
       strcmp(name, "edit_file") == 0 || strcmp(name, "apply_patch") == 0 ||
       strcmp(name, "mkdir") == 0)
     return "\033[33m";
   if (strcmp(name, "stock_brief") == 0 || strcmp(name, "weather_wttr") == 0 ||
-      strcmp(name, "http_get") == 0)
+      strcmp(name, "http_get") == 0 || strcmp(name, "web_search") == 0 ||
+      strcmp(name, "web_fetch") == 0)
     return "\033[36m";
   if (strcmp(name, "cc_build_run") == 0 || strcmp(name, "run_command") == 0)
     return "\033[35m";
@@ -2539,6 +2808,12 @@ static int run_one_tool(const agent_config_t *conf, const char *root_real, NeoTo
     return tool_run_command(conf, root_real, tc->arguments, result);
   if (strcmp(tc->name, "http_get") == 0)
     return tool_http_get(conf, tc->arguments, result);
+  if (strcmp(tc->name, "web_search") == 0)
+    return tool_web_search(conf, tc->arguments, result);
+  if (strcmp(tc->name, "web_fetch") == 0)
+    return tool_web_fetch(conf, tc->arguments, result);
+  if (strcmp(tc->name, "read_document") == 0)
+    return tool_read_document(conf, root_real, tc->arguments, result);
   if (strncmp(tc->name, "mcp_", 4) == 0) {
     capability_matrix_t mx;
     const cap_row_t *row;
@@ -2593,14 +2868,16 @@ static const char *tool_effect_label(const char *name) {
   if (!name) return "exec";
   if (strcmp(name, "read_file") == 0 || strcmp(name, "list_dir") == 0 ||
       strcmp(name, "grep") == 0 || strcmp(name, "stat") == 0 || strcmp(name, "glob") == 0 ||
-      strcmp(name, "outline") == 0)
+      strcmp(name, "outline") == 0 || strcmp(name, "read_document") == 0)
     return "read";
   if (strcmp(name, "write_file") == 0 || strcmp(name, "append_file") == 0 ||
       strcmp(name, "mkdir") == 0 || strcmp(name, "propose_capability") == 0 ||
       strcmp(name, "memory_add") == 0 || strcmp(name, "edit_file") == 0 ||
       strcmp(name, "apply_patch") == 0)
     return "write";
-  if (strcmp(name, "http_get") == 0) return "network";
+  if (strcmp(name, "http_get") == 0 || strcmp(name, "web_search") == 0 ||
+      strcmp(name, "web_fetch") == 0)
+    return "network";
   return "exec";
 }
 

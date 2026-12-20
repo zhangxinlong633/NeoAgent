@@ -162,7 +162,7 @@ DeepSeek 经 Neo 只生成了前两组。官方 scorer 返回 `parallel_function
 
 ### 发现的 Neo 缺口：跨 turn 丢失工具结果
 
-`-S` 会话只保存用户与助手文本，不保存上一 turn 的工具结果。任务 29、35 中，Neo 在付款时凭记忆里的“卡号尾数”拼出 `credit_card_6521`、`credit_card_7334`，报 `Payment method not found` 后才重新 `get_user_details` 并用正确 ID 完成。本次未导致失败，但在没有可恢复错误的工具上会直接产生错误副作用。后续应让会话保留上一 turn 关键工具结果的摘要。
+`-S` 会话原先只保存用户与助手文本，不保存上一 turn 的工具结果。任务 29、35 中，Neo 在付款时凭记忆里的“卡号尾数”拼出 `credit_card_6521`、`credit_card_7334`，报 `Payment method not found` 后才重新 `get_user_details` 并用正确 ID 完成。本次未导致失败，但在没有可恢复错误的工具上会直接产生错误副作用。现已把本轮工具结果的截断摘要附在落盘的助手正文后，下一轮续聊可以读到。
 
 ## τ²-bench retail：test 划分 40 个任务
 

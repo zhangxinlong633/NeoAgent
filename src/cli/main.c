@@ -1184,11 +1184,15 @@ int main(int argc, char **argv) {
           to_save = prefixed;
         }
       }
-      if (neo_session_append_turn(session_write_id, user_message, to_save, max_turns) != 0)
-        fprintf(stderr, "neo: warning: failed to save session '%s'\n", session_write_id);
-      else if (verbose || debug)
-        fprintf(stderr, "neo session: saved id=%s%s%s\n", session_write_id,
-                role_name ? " role=" : "", role_name ? role_name : "");
+      {
+        char *saved = neo_session_with_tool_digest(to_save);
+        if (neo_session_append_turn(session_write_id, user_message, saved ? saved : to_save, max_turns) != 0)
+          fprintf(stderr, "neo: warning: failed to save session '%s'\n", session_write_id);
+        else if (verbose || debug)
+          fprintf(stderr, "neo session: saved id=%s%s%s\n", session_write_id,
+                  role_name ? " role=" : "", role_name ? role_name : "");
+        free(saved);
+      }
       free(prefixed);
     }
   }

@@ -2,7 +2,7 @@
 
 Neo 在配置中启用 `capability_matrix` 后，会构建一张 **能力张量** 的名称视图，配置键仍叫 **Capability Matrix**。每一行是一个可执行能力（builtin / `commands` / MCP）。选型轴是 **domain × effect × place**，同一格里 **cost** 更小的本地能力优先。某一格失败时，对话循环不结束：在已经登记的行里沿同领域、更高 cost 或相邻领域挑下一格，把名字交回模型继续调用。不在矩阵外另起一套工具。`./neo "…"` 的 tool loop、workflow `type: tool`、以及 `neo plan` 的允许工具名，都按这张表的 `name` 分发。顶层键名优先 **`capability_matrix`**；旧键 **`tools`** 仍可读（stderr 提示改名）。
 
-当前内置能力：`read_file`、`write_file`、`append_file`、`edit_file`、`apply_patch`、`list_dir`、`stat`、`grep`、`glob`、`outline`、`mkdir`；可选 `http_get`（需 `http_fetch_enabled` + `http_allow_hosts`）、`run_command`（需 `shell_enabled`）。
+当前内置能力：`read_file`、`read_document`、`write_file`、`append_file`、`edit_file`、`apply_patch`、`list_dir`、`stat`、`grep`、`glob`、`outline`、`mkdir`；可选 `http_get`（需 `http_fetch_enabled` + `http_allow_hosts`）、`web_search`（需 `web_search_enabled`）、`web_fetch`（需 `web_fetch_enabled`）、`run_command`（需 `shell_enabled`）。
 
 命令行走查样例见 [`manual.md`](manual.md)、[`examples.md`](examples.md)；能力目录布局见 [`../capabilities/README.md`](../capabilities/README.md)。
 
@@ -66,7 +66,10 @@ Neo 在配置中启用 `capability_matrix` 后，会构建一张 **能力张量*
 | `edit_file` | 两种模式：**按文本** `path` + `old_string` + `new_string`（可选 `replace_all`，默认 `old_string` 必须恰好出现一次）；**按行号** `path` + `start_line` + `end_line` + `content`（1 起算，含首尾；`content` 为空串即删除这些行，行号越界会报错）。长文件逐字匹配容易对不上时用行号模式。 |
 | `glob` | 参数 `pattern`；可选 `path`（默认 `.`）。`*` 不跨 `/`，`**` 跨目录。pattern 不含 `/` 时只匹配文件名。跳过 `.git`。结果数受 `list_dir_max_entries` 限制。 |
 | `run_command` | 仅当 `shell_enabled: true`；参数 `argv` 为字符串数组（**无 shell**）。`argv[0]` 规则与 `commands` 相同（相对 root 或显式绝对路径）。 |
-| `http_get` | 仅当 `http_fetch_enabled: true` 且配置了 `http_allow_hosts`；HTTPS、无重定向。 |
+| `http_get` | 仅当 `http_fetch_enabled: true` 且配置了 `http_allow_hosts`；HTTPS、最多跟随 3 次跳转，每一跳都重查白名单。 |
+| `read_document` | 参数 `path`。从 PDF、xlsx、csv 和纯文本抽出可读文字。图片只返回格式和宽高，并说明看不到像素内容。路径规则与 `read_file` 相同。PDF 抽取是尽力而为，不是完整排版还原。 |
+| `web_search` | 仅当 `web_search_enabled: true`。参数 `query`。返回若干条公开网页的标题和链接。默认关闭。 |
+| `web_fetch` | 仅当 `web_fetch_enabled: true`。参数 `url`，必须是 https。拒绝回环、内网和链路本地地址。默认关闭。 |
 
 ### 1.2 MCP stdio（能力矩阵 loader）
 

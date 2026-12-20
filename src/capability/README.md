@@ -9,6 +9,7 @@
 | `capability_matrix.*` | 建表、listing、tools JSON |
 | `capability_dir.*` | 能力目录加载与 `propose_capability` |
 | `agent_tools.*` | tool loop 与 `neo_dispatch_tool` |
+| `doc_read.*` | `read_document`：从 PDF、xlsx、文本和图片头抽出可读信息 |
 | `command_tools.*` | 白名单 `commands` 的 exec |
 | `mcp_stdio.*` | stdio MCP → 矩阵行 |
 

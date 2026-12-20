@@ -22,6 +22,9 @@ static const char *PARAMS_LIST =
     "\"Relative directory; use . for workspace root\"}},\"required\":[\"path\"]}";
 static const char *PARAMS_HTTP =
     "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}";
+static const char *PARAMS_SEARCH =
+    "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":"
+    "\"Search query\"}},\"required\":[\"query\"]}";
 static const char *PARAMS_GREP =
     "{\"type\":\"object\",\"properties\":{"
     "\"pattern\":{\"type\":\"string\",\"description\":\"Literal text, or a POSIX extended regex when regex=true\"},"
@@ -290,6 +293,14 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
               "Do not use for a single small replacement (edit_file) or to create brand-new files.",
               "fs,write,code", "ok files=N edits=M, or ERROR naming the failing edit.") != 0)
     return -1;
+  if (add_row(m, "read_document", CAP_SRC_BUILTIN,
+              "Extract readable text from a workspace file: PDF, xlsx, csv, plain text. "
+              "Images report format and pixel size only; Neo cannot see image content.",
+              PARAMS_READ, CAP_EFFECT_READ, CAP_BUILTIN_READ_DOCUMENT, NULL,
+              "The file is a PDF, spreadsheet, or other document that read_file would return as binary.",
+              "Do not use for ordinary source files (read_file) or to modify the document.",
+              "fs,read,document", "Extracted text, image metadata, or ERROR.") != 0)
+    return -1;
   if (add_row(m, "outline", CAP_SRC_BUILTIN,
               "List top-level definitions (functions, structs, classes, macros) with line numbers for one "
               "file or a directory. A quick structural map of unfamiliar code before reading files.",
@@ -338,6 +349,26 @@ int capability_matrix_build_from_config(capability_matrix_t *m, const agent_conf
                 "Need a one-off argv under root when no named command fits.",
                 "Prefer named commands when available; no shell metacharacters.", "exec",
                 "Command stdout/stderr text.") != 0)
+      return -1;
+  }
+
+  if (conf->tools.web_search_enabled) {
+    if (add_row(m, "web_search", CAP_SRC_BUILTIN,
+                "Search the public web and return result titles, URLs, and snippets.",
+                PARAMS_SEARCH, CAP_EFFECT_NETWORK, CAP_BUILTIN_WEB_SEARCH, NULL,
+                "Need current public information and do not already know the page URL.",
+                "Do not use when the URL is already known (web_fetch or http_get).",
+                "network,search", "Ranked search hits, or ERROR.") != 0)
+      return -1;
+  }
+  if (conf->tools.web_fetch_enabled) {
+    if (add_row(m, "web_fetch", CAP_SRC_BUILTIN,
+                "Fetch one public https URL and return truncated page text. "
+                "Rejects loopback and private addresses.",
+                PARAMS_HTTP, CAP_EFFECT_NETWORK, CAP_BUILTIN_WEB_FETCH, NULL,
+                "Need the text of a public https page, usually after web_search.",
+                "Do not use for local files or non-https URLs.",
+                "network,http", "Response body text (may truncate).") != 0)
       return -1;
   }
 

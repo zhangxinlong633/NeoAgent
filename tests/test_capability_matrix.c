@@ -993,6 +993,129 @@ static int test_memory_add_row_and_dispatch(void) {
   return 0;
 }
 
+static void write_bytes(const char *path, const void *data, size_t n) {
+  FILE *f = fopen(path, "wb");
+  if (!f) return;
+  fwrite(data, 1, n, f);
+  fclose(f);
+}
+
+/* 只写 stored 成员的最小 ZIP，供 xlsx 抽取测试使用。 */
+static int write_stored_zip(const char *path, const char *name, const char *body) {
+  FILE *f = fopen(path, "wb");
+  unsigned namelen = (unsigned)strlen(name);
+  unsigned len = (unsigned)strlen(body);
+  unsigned char local[30] = {0};
+  unsigned char central[46] = {0};
+  unsigned char end[22] = {0};
+  if (!f) return -1;
+  local[0] = 0x50; local[1] = 0x4b; local[2] = 0x03; local[3] = 0x04;
+  local[26] = (unsigned char)namelen;
+  local[18] = (unsigned char)len; local[22] = (unsigned char)len;
+  fwrite(local, 1, 30, f);
+  fwrite(name, 1, namelen, f);
+  fwrite(body, 1, len, f);
+  central[0] = 0x50; central[1] = 0x4b; central[2] = 0x01; central[3] = 0x02;
+  central[28] = (unsigned char)namelen;
+  central[20] = (unsigned char)len; central[24] = (unsigned char)len;
+  fwrite(central, 1, 46, f);
+  fwrite(name, 1, namelen, f);
+  end[0] = 0x50; end[1] = 0x4b; end[2] = 0x05; end[3] = 0x06;
+  end[8] = 1; end[10] = 1;
+  end[12] = (unsigned char)(46 + namelen);
+  end[16] = (unsigned char)(30 + namelen + len);
+  fwrite(end, 1, 22, f);
+  fclose(f);
+  return 0;
+}
+
+static int test_web_and_document(void) {
+  capability_matrix_t m;
+  agent_config_t conf;
+  char root[PATH_MAX];
+  char *out = NULL;
+  size_t out_len = 0;
+  const char *pdf =
+      "%PDF-1.1\n1 0 obj<<>>endobj\nstream\nBT (HelloDoc) Tj ET\nendstream\n%%EOF\n";
+  unsigned char png[24] = {
+      0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R',
+      0, 0, 0, 2, 0, 0, 0, 3};
+
+  config_init(&conf);
+  conf.tools.enabled = 1;
+  capability_matrix_init(&m);
+  if (capability_matrix_build_from_config(&m, &conf) != 0) FAIL("build default");
+  if (capability_matrix_find(&m, "web_search") || capability_matrix_find(&m, "web_fetch"))
+    FAIL("web tools should be absent by default");
+  if (!capability_matrix_find(&m, "read_document")) FAIL("read_document missing");
+  capability_matrix_free(&m);
+
+  conf.tools.web_search_enabled = 1;
+  conf.tools.web_fetch_enabled = 1;
+  capability_matrix_init(&m);
+  if (capability_matrix_build_from_config(&m, &conf) != 0) FAIL("build web");
+  if (!capability_matrix_find(&m, "web_search") || !capability_matrix_find(&m, "web_fetch"))
+    FAIL("web tools missing when enabled");
+  capability_matrix_free(&m);
+
+  if (!realpath(".", root)) FAIL("realpath");
+  if (neo_dispatch_tool(&conf, root, "web_fetch", "{\"url\":\"http://example.com\"}", &out, &out_len, 0) != 0)
+    FAIL("web_fetch http dispatch");
+  if (!out || !strstr(out, "https")) {
+    free(out);
+    FAIL("web_fetch should reject http");
+  }
+  free(out);
+  out = NULL;
+  if (neo_dispatch_tool(&conf, root, "web_fetch", "{\"url\":\"https://localhost/\"}", &out, &out_len, 0) != 0)
+    FAIL("web_fetch localhost dispatch");
+  if (!out || !strstr(out, "public")) {
+    free(out);
+    FAIL("web_fetch should reject localhost");
+  }
+  free(out);
+  out = NULL;
+
+  write_bytes("tests/fixtures/doc_hello.pdf", pdf, strlen(pdf));
+  write_bytes("tests/fixtures/doc_pixel.png", png, sizeof(png));
+  write_stored_zip("tests/fixtures/doc_sheet.xlsx", "xl/worksheets/sheet1.xml",
+                   "<worksheet><sheetData><row><c><v>42</v></c></row></sheetData></worksheet>");
+  if (neo_dispatch_tool(&conf, root, "read_document", "{\"path\":\"tests/fixtures/doc_hello.pdf\"}",
+                        &out, &out_len, 0) != 0)
+    FAIL("pdf dispatch");
+  if (!out || !strstr(out, "HelloDoc")) {
+    fprintf(stderr, "pdf out: %s\n", out ? out : "(null)");
+    free(out);
+    FAIL("pdf text");
+  }
+  free(out);
+  out = NULL;
+  if (neo_dispatch_tool(&conf, root, "read_document", "{\"path\":\"tests/fixtures/doc_sheet.xlsx\"}",
+                        &out, &out_len, 0) != 0)
+    FAIL("xlsx dispatch");
+  if (!out || !strstr(out, "42")) {
+    fprintf(stderr, "xlsx out: %s\n", out ? out : "(null)");
+    free(out);
+    FAIL("xlsx text");
+  }
+  free(out);
+  out = NULL;
+  if (neo_dispatch_tool(&conf, root, "read_document", "{\"path\":\"tests/fixtures/doc_pixel.png\"}",
+                        &out, &out_len, 0) != 0)
+    FAIL("png dispatch");
+  if (!out || !strstr(out, "2x3") || !strstr(out, "cannot see")) {
+    fprintf(stderr, "png out: %s\n", out ? out : "(null)");
+    free(out);
+    FAIL("png metadata");
+  }
+  free(out);
+  unlink("tests/fixtures/doc_hello.pdf");
+  unlink("tests/fixtures/doc_pixel.png");
+  unlink("tests/fixtures/doc_sheet.xlsx");
+  config_free(&conf);
+  return 0;
+}
+
 int main(void) {
   if (test_empty_and_basics()) return 1;
   if (test_build_schema_fixture()) return 1;
@@ -1003,6 +1126,7 @@ int main(void) {
   if (test_shell_and_mcp()) return 1;
   if (test_cap_dir_and_propose()) return 1;
   if (test_memory_add_row_and_dispatch()) return 1;
+  if (test_web_and_document()) return 1;
   printf("ok\n");
   return 0;
 }

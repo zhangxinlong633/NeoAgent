@@ -1883,10 +1883,15 @@ int run_daemon_stdin(agent_config_t *conf, int debug, int verbose, int render,
     }
     if (resp.data && resp.size) {
       daemon_print_assistant(resp.data, resp.size, render, interactive);
-      session_append("user", line_buf);
-      session_append("assistant", resp.data);
-      session_trim_to(max_turns);
-      session_persist_turn(write_id, line_buf, resp.data, max_turns);
+      {
+        char *saved = neo_session_with_tool_digest(resp.data);
+        const char *hist = saved ? saved : resp.data;
+        session_append("user", line_buf);
+        session_append("assistant", hist);
+        session_trim_to(max_turns);
+        session_persist_turn(write_id, line_buf, hist, max_turns);
+        free(saved);
+      }
     }
     llm_response_free(&resp);
   }
@@ -1963,10 +1968,15 @@ int run_daemon_socket(agent_config_t *conf, const char *socket_path, int debug, 
       if (do_one_turn(conf, system_prompt, line_buf, &resp) == 0 && resp.data && resp.size) {
         write(client, resp.data, resp.size);
         if (resp.size > 0 && resp.data[resp.size - 1] != '\n') write(client, "\n", 1);
-        session_append("user", line_buf);
-        session_append("assistant", resp.data);
-        session_trim_to(max_turns);
-        session_persist_turn(write_id, line_buf, resp.data, max_turns);
+        {
+          char *saved = neo_session_with_tool_digest(resp.data);
+          const char *hist = saved ? saved : resp.data;
+          session_append("user", line_buf);
+          session_append("assistant", hist);
+          session_trim_to(max_turns);
+          session_persist_turn(write_id, line_buf, hist, max_turns);
+          free(saved);
+        }
       }
       llm_response_free(&resp);
     }

@@ -40,5 +40,13 @@ int neo_tool_trace_count(void);
 const char *neo_tool_trace_at(int index);
 /* 各步工具原文按顺序拼接。没有工具调用时返回 NULL。调用方 free。 */
 char *neo_tool_outputs_joined(void);
+/*
+ * 把本轮工具名和截断后的结果收成一段文本，供会话带到下一轮。
+ * 没有工具调用时返回 NULL。调用方 free。
+ * 会话只存 role+content，不能把原始 tool 消息直接写回去，否则下一轮会变成孤儿 tool 结果。
+ */
+char *neo_tool_session_digest(void);
+/* 若本轮有工具结果，返回 assistant 正文加摘要；否则返回 assistant 的副本。调用方 free。 */
+char *neo_session_with_tool_digest(const char *assistant);
 
 #endif
