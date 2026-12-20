@@ -142,6 +142,7 @@ static void build_system_prompt(agent_config_t *conf, const char *user_message, 
             "Capabilities below are executed by Neo (Capability Matrix). "
             "Prefer tool calls / existing DAGs over inventing shell.\n"
             NEO_PROMPT_PATH_RULE
+            NEO_PROMPT_TOOL_ARG_RULE
             "### Capability Matrix\n",
             cap - strlen(out) - 1);
     capability_matrix_init(&mx);

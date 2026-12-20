@@ -20,4 +20,22 @@
   "`neo -C <dir> \"<their question>\"`, or in the shell `cd <dir>` followed by the same question. " \
   "Then stop; do not enumerate what is in the current workspace.\n"
 
+/*
+ * 构造工具参数时的取值约定。
+ * 要点：参数值照抄用户原词，不补限定词、不改单复数、不把相对日期展开成绝对日期；
+ * 只在用户逐项点名时才拆成多次调用，不主动对 enum 全量展开或追加用户没要求的函数。
+ * 这些也是真实工具的合理行为：改写过的值常常对不上下游的精确匹配。
+ * 刻意不写具体基准题目作例子，避免对评测集过拟合。
+ */
+#define NEO_PROMPT_TOOL_ARG_RULE                                                                  \
+  "When constructing tool arguments, copy entity values as the user wrote them: do not append "   \
+  "qualifiers such as a state, country, or category suffix the user did not say, and keep the "   \
+  "user's singular/plural form. "                                                                 \
+  "Preserve user-provided relative date expressions unless the schema explicitly requires "      \
+  "normalization; do not silently expand a relative date into an absolute date. For a numeric "  \
+  "field described as a rate, yield, or ratio, convert a percentage to its fractional "           \
+  "representation (5% is 0.05) unless the schema explicitly asks for percent points. "            \
+  "Make one call per item the user explicitly enumerates; do not fan out over every enum value "  \
+  "the user did not name, and do not add calls to functions the request does not need.\n"
+
 #endif

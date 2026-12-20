@@ -1025,6 +1025,7 @@ int main(int argc, char **argv) {
             NEO_PROMPT_PATH_RULE
             "Command argv[0] may be relative under root or an absolute allowlisted path. "
             "http_get (when listed) is HTTPS-only with host allowlist and follows up to 3 same-allowlist redirects.\n"
+            NEO_PROMPT_TOOL_ARG_RULE
             "After tools, reply with only what the user asked for. "
             "Do not add a 总结 section, a recap of what you did, or an offer of the next query. "
             "Do not restate the tool list, the matrix, or setup instructions.\n"
