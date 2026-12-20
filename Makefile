@@ -15,6 +15,9 @@ INCLUDES = -Isrc/core -Isrc/llm -Isrc/capability -Isrc/dag -Isrc/memory -Isrc/ve
 CFLAGS  = -O2 -Wall -Wextra $(INCLUDES)
 LDFLAGS = -lm
 BENCH_PYTHON ?= $(shell command -v python3.14 2>/dev/null || command -v python3)
+# τ²-bench 需在其自带 virtualenv 中运行（安装步骤见 tests/README.md）。
+TAU2_PYTHON ?= $(HOME)/.cache/neo-benchmarks/tau2-bench/.venv/bin/python
+SWE_PYTHON ?= $(HOME)/.cache/neo-benchmarks/swebench/.venv/bin/python
 
 SRC = \
 	src/cli/main.c \
@@ -211,6 +214,7 @@ test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TE
 	./$(TEST_CONFIG_ROLES)
 	./tests/cli_capability_matrix.sh
 	python3 tests/test_plan_repair.py
+	python3 tests/test_tool_hist_compact.py
 
 test-cli: neo
 	./tests/cli_capability_matrix.sh
@@ -230,6 +234,18 @@ test-plan-live: neo
 test-bench-bfcl: neo
 	$(BENCH_PYTHON) tests/test_bench_bfcl.py
 
+test-bench-tau: neo
+	$(TAU2_PYTHON) tests/test_bench_tau.py
+
+test-bench-swe: neo
+	$(SWE_PYTHON) tests/test_bench_swe.py
+
+test-bench-swe-local: neo
+	$(SWE_PYTHON) tests/test_bench_swe_local.py
+
+test-bench-gaia: neo
+	$(BENCH_PYTHON) tests/test_bench_gaia.py
+
 test-prompts-unit:
 	cd tests/prompts/runner && python3 test_score.py && python3 test_judge.py
 
@@ -239,7 +255,7 @@ test-prompts-dry:
 test-prompts: test-prompts-unit
 	python3 tests/prompts/runner/run.py --corpus tests/prompts/corpus --limit 50 --out tests/prompts/reports
 
-.PHONY: clean test test-cli test-gui test-plan-live test-bench-bfcl gui test-prompts test-prompts-unit test-prompts-dry install uninstall
+.PHONY: clean test test-cli test-gui test-plan-live test-bench-bfcl test-bench-tau test-bench-swe test-bench-swe-local test-bench-gaia gui test-prompts test-prompts-unit test-prompts-dry install uninstall
 
 # 安装：二进制进 $(BINDIR)，资产进 $(NEO_SHARE)。
 # 装好后 export NEO_HOME=$(NEO_SHARE) 即可在任意项目目录里跑：

@@ -2239,7 +2239,13 @@ static void maybe_offload_result(const agent_config_t *conf, const char *root_re
 #endif
 }
 
-/* 工具循环历史过长时，整段卸走，只把末尾一段接回请求。 */
+/*
+ * 工具循环历史过长时，整段卸走，只把末尾一段接回请求。
+ * 切点只能落在 assistant 消息开头：tool 结果必须紧跟发出它的 tool_calls，
+ * 若从 tool 消息处切开，尾部会带着孤立的 tool 结果，OpenAI 兼容端点直接 400。
+ * 优先在后半段向后找切点（尾部更短）；找不到再向前找，宁可多留也不留孤儿。
+ * 字符串值里的引号都被转义，原样的 `},{"role":"assistant"` 只会出现在消息边界。
+ */
 static void compact_tool_hist(const agent_config_t *conf, const char *root_real, NeoBuf *hist) {
   int limit;
   char rel[PATH_MAX];
@@ -2247,7 +2253,8 @@ static void compact_tool_hist(const agent_config_t *conf, const char *root_real,
   char err[128];
   char *tail;
   char *cut;
-  const char *mark = "},{\"role\":\"";
+  const char *mark = "},{\"role\":\"assistant\"";
+  size_t mark_len = strlen(mark);
   size_t keep;
   FILE *f;
   static unsigned seq;
@@ -2257,6 +2264,24 @@ static void compact_tool_hist(const agent_config_t *conf, const char *root_real,
 #if !defined(__APPLE__) && !defined(__linux__)
   return;
 #else
+  keep = (size_t)limit / 2;
+  if (keep >= hist->len) keep = hist->len / 2;
+  cut = NULL;
+  if (hist->len > keep) {
+    char *start = hist->s + hist->len - keep;
+    char *p;
+    for (p = start; p + mark_len <= hist->s + hist->len; p++) {
+      if (memcmp(p, mark, mark_len) == 0) {
+        cut = p + 1;
+        break;
+      }
+    }
+    for (p = start; !cut && p > hist->s; p--) {
+      if (p + mark_len <= hist->s + hist->len && memcmp(p, mark, mark_len) == 0) cut = p + 1;
+    }
+  }
+  /* 整段只有一组 tool_calls，没有可切的边界：不压缩，避免丢掉当前这组调用的上下文。 */
+  if (!cut) return;
   seq++;
   snprintf(rel, sizeof(rel), ".neo/offload/hist-%ld-%u.txt", (long)neo_events_now_ms(), seq);
   if (mkdir_p_under_root(root_real, ".neo/offload", err, sizeof(err)) != 0) return;
@@ -2268,19 +2293,7 @@ static void compact_tool_hist(const agent_config_t *conf, const char *root_real,
     return;
   }
   fclose(f);
-  keep = (size_t)limit / 2;
-  if (keep >= hist->len) keep = hist->len / 2;
-  cut = NULL;
-  if (hist->len > keep) {
-    char *p = hist->s + hist->len - keep;
-    for (; p + strlen(mark) < hist->s + hist->len; p++) {
-      if (memcmp(p, mark, strlen(mark)) == 0) {
-        cut = p + 1;
-        break;
-      }
-    }
-  }
-  tail = cut ? strdup(cut) : strdup("");
+  tail = strdup(cut);
   if (!tail) return;
   hist->len = 0;
   if (hist->s) hist->s[0] = '\0';

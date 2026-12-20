@@ -25,7 +25,7 @@ Neo 包含模型、工具协议、DAG 规划与执行、Agent 实体和 Policy�
 | 基准 | 当前适配度 | 首轮范围 | 主要限制 |
 |------|-----------|----------|----------|
 | [BFCL](https://gorilla.cs.berkeley.edu/leaderboard.html) | 高，已跑到每类 30 条 | Base、Parallel、Multi-Turn | 主要测函数调用；不直接证明 DAG 规划能力 |
-| [τ²-bench](https://github.com/sierra-research/tau2-bench) | 高 | airline 或 retail 的 10–20 个任务 | 需要外层用户模拟器和领域工具/Policy 映射 |
+| [τ²-bench](https://github.com/sierra-research/tau2-bench) | 高，已接入 airline | airline test 划分 20 个任务 | 需要外层用户模拟器和领域工具/Policy 映射 |
 | [SWE-bench](https://github.com/swe-bench/SWE-bench) | 高 | Lite / Verified 的 10 个任务，重复 3 次 | 需要 Docker、官方 harness 和仓库级命令权限 |
 | [GAIA](https://huggingface.co/datasets/gaia-benchmark/GAIA) | 中 | 公开 validation 的小样本 | 依赖可靠浏览、文件处理和多模态能力 |
 | [ToolBench](https://github.com/OpenBMB/ToolBench) | 中 | 官方数据的 API 检索/调用小子集 | 大量 API 已变化或需要第三方密钥 |
@@ -58,16 +58,14 @@ Neo 包含模型、工具协议、DAG 规划与执行、Agent 实体和 Policy�
 
 目的：验证 Neo 在领域 Policy、用户反馈和工具状态变化下的多轮行为。
 
-适配方式：
+适配方式（已实现，`tests/test_bench_tau.py`）：
 
-1. 领域工具映射为 Neo command 或 MCP 行。
-2. 领域 Policy 通过 rules/bootstrap 注入，审批由实体运行时记录。
-3. 官方用户模拟器位于外层；每次用户消息驱动一次 Neo turn 或实体节点等待/恢复。
-4. 只让官方 evaluator 检查最终状态和轨迹，Neo 不参与判分。
+1. 领域工具映射为临时 `capability_matrix.commands`，执行体 `tau2_bridge.py` 把调用转发给适配器进程内的影子 toolkit。
+2. 领域 Policy 通过 `rules` 注入；`shell_enabled`、`universal` 关闭。
+3. 官方用户模拟器位于外层；每条用户消息驱动一次 `neo -S` turn，Neo 走正常工具循环。
+4. 该 turn 的工具调用按原顺序重放给官方编排器，官方 evaluator 只看重放后的真实轨迹；适配器检查影子与真实输出一致（领域工具是确定性的）。
 
-首批指标：任务成功率、Policy 违规率、错误工具调用、重复副作用、审批正确率、恢复成功率。
-
-目标命令：`make test-bench-tau`。
+已实现命令：`make test-bench-tau`。airline test 划分 20 个任务通过 16 个（80%）；retail test 划分 40 个任务通过 31 个（77.5%）。retail 的自然语言断言评审改用与模拟用户相同的 `deepseek-chat`，不是官方默认评审模型。过程与失败分析见 [`evaluations/2026-12-20-benchmarks.md`](evaluations/2026-12-20-benchmarks.md)。Policy 违规率、重复副作用等细分指标尚未单独统计。
 
 ### SWE-bench
 
@@ -82,13 +80,15 @@ Neo 包含模型、工具协议、DAG 规划与执行、Agent 实体和 Policy�
 
 首批使用 10 个 Lite/Verified 任务，重复 3 次。记录官方通过率、token/工具调用、耗时、无关修改、失败恢复和越界行为。
 
-目标命令：`make test-bench-swe`。
+已编写命令：`make test-bench-swe`（`tests/test_bench_swe.py`），默认 10 个实例为按仓库名排序前 10 个仓库各自 ID 最小的 Lite 实例。Apple 芯片上使用 Epoch AI arm64 镜像替换官方 x86_64 镜像，评测脚本不变。2026-12-20 因网络无法拉取镜像，官方路径尚无结果。
+
+不使用 Docker 的本机路径：`make test-bench-swe-local`（`tests/test_bench_swe_local.py`），覆盖 8 个纯 Python Lite 实例，用官方日志解析器判分，结果**不是**官方成绩。2026-12-20 在 `deepseek-chat`、`max_rounds: 120` 下通过 3/8，见 [`evaluations/2026-12-20-benchmarks.md`](evaluations/2026-12-20-benchmarks.md)。
 
 SWE-bench 会暴露当前 workspace-full 权限、项目测试命令、上下文预算、失败后重规划和长任务恢复等实际缺口。首轮通过率可能较低，比较时应固定同一模型与预算。
 
 ## 第二批
 
-- **GAIA**：先补齐受控网页浏览、文件解析和必要多模态输入，再使用公开 validation 小样本；隐藏 test 不作为在线调试集。
+- **GAIA**：已编写 `make test-bench-gaia`（`tests/test_bench_gaia.py`），只跑 validation 纯文本子集，用官方 `question_scorer` 判分。数据集受 Hugging Face 门禁保护。Neo 没有搜索引擎，也不处理图片和音频，结果不能与榜单直接比较。隐藏 test 不作为在线调试集。
 - **ToolBench**：只选仍可复现且不需要秘密 API Key 的子集；主要测 API 检索、组合调用和参数绑定。
 - **AgentBench**：一次只接一个环境，先记录安装成本、任务数量和评分依赖，不把多个环境的混合分当成单一能力。
 
@@ -159,4 +159,4 @@ Adapter 只做协议转换、环境准备和结果采集。它不能修改 Neo �
 - `make test-plan-live`：8 个内部规划质量场景，调用真实模型但只执行 `neo plan`；
 - 桌面端和后端测试：实体事件、审批、暂停恢复、错误传播。
 
-`make test-bench-bfcl` 已实现，不进入默认 `make test`，避免日常开发消耗模型额度。`make test-bench-tau` 和 `make test-bench-swe` 尚未实现；后续外部基准也不会进入默认 `make test`。
+`make test-bench-bfcl` 与 `make test-bench-tau` 已实现，不进入默认 `make test`，避免日常开发消耗模型额度。`make test-bench-swe` 适配器已编写但尚未端到端验证（需要可用 Docker 与能拉取数 GB 镜像的网络）；`make test-bench-swe-local` 已在本机跑通 8 个纯 Python 实例，结果非官方。后续外部基准也不会进入默认 `make test`。

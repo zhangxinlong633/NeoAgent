@@ -134,10 +134,103 @@ DeepSeek 经 Neo 只生成了前两组。官方 scorer 返回 `parallel_function
 下一阶段仍应并行推进：
 
 1. 每类 30 条已完成（修复后 86/90）；继续扩到每类 50 条或全量，并增加 live、Multi-Turn 与格式敏感性子集；
-2. 接入 τ²-bench 的 airline/retail 工具与 Policy；
-3. 使用 Docker 和官方 SWE-bench harness 跑 10 个 Lite/Verified 实例，采集 git diff 后由官方测试判定。本机当前有 Docker CLI，但 daemon 未运行；正式运行前需要先启动 Docker。
+2. τ²-bench airline 16/20，retail 31/40；多次 trial 与跨 turn 工具结果丢失仍待处理。GAIA 纯文本子集适配器已写好，但数据集受 Hugging Face 门禁保护，本机尚未登录，因此还没有 GAIA 成绩；
+3. 本机非官方 SWE-bench Lite 8 实例已跑通（3/8）。官方 Docker harness 仍待镜像可拉取后验证；同时应处理工具轮次耗尽却不改代码的问题。
 
 `make test-bench-bfcl` 当前会在任一失败样例时返回非零；运行报告保存到 `/tmp/neo-bfcl-<timestamp>.json`，可通过 `--out` 指定固定路径。
+
+## τ²-bench airline：test 划分 20 个任务
+
+| 属性 | 值 |
+|------|----|
+| τ²-bench commit | `9daa383b5fe51615248e320759c86a9e100ba5fa` |
+| Agent | Neo（`deepseek-chat`，`temperature: 0`，每 turn `max_rounds: 20`） |
+| 模拟用户 | `deepseek/deepseek-chat`，`temperature: 0` |
+| 判分 | 官方 evaluator；20 个任务均为 DB + COMMUNICATE，COMMUNICATE 用原版子串规则 |
+| 适配入口 | `tests/test_bench_tau.py` / `make test-bench-tau`，并发 4，墙钟约 112 秒 |
+
+结果：**16 / 20（80%）**。20 个会话均由模拟用户正常结束；118 次 Neo turn 无一失败；影子环境与官方环境的工具输出 0 次分歧。注意模拟用户不是官方默认的 GPT-4.1，与公开榜单不可直接比较。
+
+4 个失败均为最终数据库与期望不符：
+
+| 任务 | 现象 |
+|------|------|
+| 29 | 期望“取消原预订再新订”，Neo 用 `update_reservation_flights` 改签，并额外更新了行李 |
+| 32 | Neo 正确说明基础经济舱需先升舱，但只按全部乘客报价；模拟用户嫌贵放弃，未执行任何修改 |
+| 35 | 正确拒绝不合规取消、选出第二便宜航班，但 `total_baggages` 写成 2（期望 0） |
+| 44 | 多预订取消/升舱的综合任务中，Neo 判断取消不合规后转人工，未执行期望的三次升舱 |
+
+### 发现的 Neo 缺口：跨 turn 丢失工具结果
+
+`-S` 会话只保存用户与助手文本，不保存上一 turn 的工具结果。任务 29、35 中，Neo 在付款时凭记忆里的“卡号尾数”拼出 `credit_card_6521`、`credit_card_7334`，报 `Payment method not found` 后才重新 `get_user_details` 并用正确 ID 完成。本次未导致失败，但在没有可恢复错误的工具上会直接产生错误副作用。后续应让会话保留上一 turn 关键工具结果的摘要。
+
+## τ²-bench retail：test 划分 40 个任务
+
+| 属性 | 值 |
+|------|----|
+| Agent | Neo（`deepseek-chat`，`temperature: 0`，每 turn `max_rounds: 20`） |
+| 模拟用户 | `deepseek/deepseek-chat`，`temperature: 0` |
+| 判分 | 官方 evaluator。无自然语言断言的任务按 DB 判定；11 个带 NL assertion 的任务另由评审模型判定 |
+| 评审模型 | `deepseek/deepseek-chat`（官方默认是 OpenAI `gpt-5.4-mini`；本机无 OpenAI key） |
+| 适配入口 | `tests/test_bench_tau.py --domain retail` |
+
+结果：**31 / 40（77.5%）**。首轮 11 个 NL assertion 任务因评审模型去调 OpenAI、API key 为空而记为 `infrastructure_error`；改用 DeepSeek 评审后重跑这 11 个，9 个通过。影子环境 0 次分歧。该分数不能与使用官方评审模型的榜单直接比较。
+
+失败 9 个，均为最终数据库与期望不符：
+
+| 任务 | 现象 |
+|------|------|
+| 27、49、64、71、97、101、102 | 首轮已跑完，DB 不匹配 |
+| 38、39 | NL assertion 重跑后 DB 不匹配 |
+
+报告：`/tmp/neo-tau2-retail.json`（首轮）、`/tmp/neo-tau2-retail-nl.json`（NL 重跑）、`/tmp/neo-tau2-retail-merged.json`（合并）。
+
+## SWE-bench Lite：未能运行
+
+适配器 `tests/test_bench_swe.py` 已编写，默认 10 个实例（按仓库名排序前 10 个仓库各取 ID 最小者）：`astropy__astropy-12907`、`django__django-10914`、`matplotlib__matplotlib-18869`、`mwaskom__seaborn-2848`、`pallets__flask-4045`、`psf__requests-1963`、`pydata__xarray-3364`、`pylint-dev__pylint-5859`、`pytest-dev__pytest-11143`、`scikit-learn__scikit-learn-10297`。
+
+本机为 arm64，官方 SWE-bench 5.x 数据集只提供 x86_64 镜像，因此改用 Epoch AI 的 arm64 预构建镜像（每个压缩后约 0.7–1 GB）。环境阻塞：
+
+| 尝试 | 结果 |
+|------|------|
+| colima 默认虚拟机扩到 8 核 / 16 GB / 120 GB，Docker 经宿主代理出网 | Docker 可用 |
+| `docker pull` ghcr.io arm64 镜像 | 约 750 MB 后连接停滞且不超时 |
+| curl 分层断点续传 | 约 70 KB/s，10 个镜像需数十小时 |
+| daocloud 加速（ghcr / Docker Hub） | `swebench/*` 与 `epoch-research/*` 均不在白名单 |
+| Docker Hub 直连官方 x86_64 镜像 | 超时 |
+
+因此本轮没有官方 SWE-bench 结果，Docker 适配器也未经端到端验证。网络条件具备后先用 gold patch 校验 harness 与 arm64 镜像组合，再运行 Neo。
+
+## SWE-bench Lite：本机非官方 8 实例
+
+因镜像拉取受阻，改用 `tests/test_bench_swe_local.py`（`make test-bench-swe-local`）：不使用 Docker，只跑无需编译 C 扩展、Python ≥3.9 可装的 8 个纯 Python 实例。每个实例在 base_commit 浅克隆，按 SWE-bench 4.x 环境规格用 uv 建虚拟环境；swebench 5.x 的 `eval_script` 改写为本机路径后执行，用官方日志解析器与 `get_eval_report` 判定。结果**不是**官方 SWE-bench 成绩。
+
+| 属性 | 值 |
+|------|----|
+| 模型 | `deepseek-chat`，`temperature: 0` |
+| Neo | 文件工具 + 白名单命令 `run_in_testbed`；`shell_enabled: false`；`max_rounds: 120` |
+| 环境校验 | 每个实例先用 gold patch 判分；FAIL_TO_PASS 未全过则记 `env_invalid` |
+| 判分例外 | gold 下也失败的 PASS_TO_PASS 从该实例剔除：requests 2 条（依赖外网）、pytest 1 条 |
+| 报告 | `/tmp/swe-local-neo2.json`（默认 `context_chars`）、`/tmp/swe-local-neo3.json`（`context_chars: 300000`） |
+
+默认上下文（修复工具历史压缩之后）与加大上下文的结果相同：**3 / 8**。
+
+| 实例 | 结果 | 说明 |
+|------|------|------|
+| `psf__requests-1963` | 通过 | 修正重定向时复制的是原始请求而非上一跳 |
+| `pytest-dev__pytest-11143` | 通过 | 非字符串常量不再被当成模块 docstring |
+| `sphinx-doc__sphinx-10325` | 通过 | autodoc `inherited-members` |
+| `pallets__flask-4045` | 未通过 | 只禁止了 blueprint 名中的点；测试还要求 endpoint / 视图函数名带点时抛 `ValueError` |
+| `mwaskom__seaborn-2848` | 未通过 | 120 轮工具预算用尽，未改源码 |
+| `pydata__xarray-3364` | 未通过 | 同上 |
+| `pylint-dev__pylint-5859` | 未通过 | 同上 |
+| `sympy__sympy-11400` | 未通过 | 同上 |
+
+加大 `context_chars` 没有提高通过数：多数失败实例仍把预算耗在排查上。flask 的补丁方向正确但不完整。
+
+### 发现的 Neo 缺口：工具历史压缩切断 tool 结果
+
+`compact_tool_hist` 原先按任意消息边界截取尾部，可能从 `tool` 消息切开，请求里留下没有对应 `tool_calls` 的 tool 结果。DeepSeek 返回 HTTP 400：`Messages with role 'tool' must be a response to a preceding message with 'tool_calls'`。本机 SWE 第一轮有 4 个实例因此中断。已改为只在 `assistant` 消息处切开，并加入 `tests/test_tool_hist_compact.py`。
 
 ## 内部规划套件：8 个场景
 
