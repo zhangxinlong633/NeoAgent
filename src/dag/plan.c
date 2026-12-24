@@ -1188,6 +1188,28 @@ char *plan_build_system_prompt(const agent_config_t *conf, int target_steps) {
   } else {
     n += (size_t)snprintf(s + n, cap - n, "(tools disabled — use llm steps only)\n");
   }
+  if (conf && conf->model_count > 0) {
+    n += (size_t)snprintf(
+        s + n, cap - n,
+        "\nAvailable models in pool (optional per type:llm step via \"model\" / \"escalate_to\" / \"min_tier\"):\n");
+    for (i = 0; i < conf->model_count; i++) {
+      const model_config_t *m = &conf->models[i];
+      if (!m->alias) continue;
+      if (n + 160 > cap) {
+        char *ns = realloc(s, cap * 2);
+        if (!ns) {
+          free(s);
+          return NULL;
+        }
+        s = ns;
+        cap *= 2;
+      }
+      n += (size_t)snprintf(s + n, cap - n, "- %s (%s, tier=%s%d, driver=%s)\n",
+                            m->alias, m->name ? m->name : "",
+                            m->tier >= 0 ? "L" : "", m->tier,
+                            m->driver.prompt_style ? m->driver.prompt_style : "default");
+    }
+  }
   if (conf) {
     for (i = 0; i < conf->tools.command_count; i++) {
       const tool_command_t *cmd = &conf->tools.commands[i];
@@ -1209,6 +1231,37 @@ char *plan_build_system_prompt(const agent_config_t *conf, int target_steps) {
   }
   (void)n;
   return s;
+}
+
+static yyjson_mut_val *plan_mut_model_obj(yyjson_mut_doc *mdoc, const model_config_t *m) {
+  yyjson_mut_val *obj = yyjson_mut_obj(mdoc);
+  if (!obj || !m) return obj;
+  if (m->provider && m->provider[0])
+    yyjson_mut_obj_add_val(mdoc, obj, "provider", mut_str(mdoc, m->provider));
+  yyjson_mut_obj_add_val(mdoc, obj, "base_url", mut_str(mdoc, m->base_url));
+  yyjson_mut_obj_add_val(mdoc, obj, "name", mut_str(mdoc, m->name));
+  yyjson_mut_obj_add_val(mdoc, obj, "api_key", mut_str(mdoc, m->api_key ? m->api_key : ""));
+  yyjson_mut_obj_add_int(mdoc, obj, "max_tokens", m->max_tokens > 0 ? m->max_tokens : 4096);
+  yyjson_mut_obj_add_real(mdoc, obj, "temperature", m->temperature);
+  if (m->tier >= 0) yyjson_mut_obj_add_int(mdoc, obj, "tier", m->tier);
+  if ((m->driver.prompt_style && m->driver.prompt_style[0]) ||
+      (m->driver.tool_mode && m->driver.tool_mode[0]) ||
+      (m->driver.edit_mode && m->driver.edit_mode[0]) ||
+      m->driver.max_tools_per_turn > 0 || m->driver.context_chars > 0) {
+    yyjson_mut_val *drv = yyjson_mut_obj(mdoc);
+    if (m->driver.prompt_style && m->driver.prompt_style[0])
+      yyjson_mut_obj_add_val(mdoc, drv, "prompt_style", mut_str(mdoc, m->driver.prompt_style));
+    if (m->driver.tool_mode && m->driver.tool_mode[0])
+      yyjson_mut_obj_add_val(mdoc, drv, "tool_mode", mut_str(mdoc, m->driver.tool_mode));
+    if (m->driver.edit_mode && m->driver.edit_mode[0])
+      yyjson_mut_obj_add_val(mdoc, drv, "edit_mode", mut_str(mdoc, m->driver.edit_mode));
+    if (m->driver.max_tools_per_turn > 0)
+      yyjson_mut_obj_add_int(mdoc, drv, "max_tools_per_turn", m->driver.max_tools_per_turn);
+    if (m->driver.context_chars > 0)
+      yyjson_mut_obj_add_int(mdoc, drv, "context_chars", m->driver.context_chars);
+    yyjson_mut_obj_add_val(mdoc, obj, "driver", drv);
+  }
+  return obj;
 }
 
 int plan_materialize_config(const agent_config_t *base, const char *dags_json,
@@ -1253,15 +1306,62 @@ int plan_materialize_config(const agent_config_t *base, const char *dags_json,
   root = yyjson_mut_obj(mdoc);
   yyjson_mut_doc_set_root(mdoc, root);
 
-  model = yyjson_mut_obj(mdoc);
+  /* 透传激活模型、多模型池 models{}、roles{}、telemetry{} 与 dag 运行策略，防止 materialize 丢失治理配置。 */
+  model = plan_mut_model_obj(mdoc, &base->model);
   yyjson_mut_obj_add_val(mdoc, root, "model", model);
-  yyjson_mut_obj_add_val(mdoc, model, "base_url", mut_str(mdoc, base->model.base_url));
-  yyjson_mut_obj_add_val(mdoc, model, "name", mut_str(mdoc, base->model.name));
-  yyjson_mut_obj_add_val(mdoc, model, "api_key",
-                        mut_str(mdoc, base->model.api_key ? base->model.api_key : ""));
-  yyjson_mut_obj_add_int(mdoc, model, "max_tokens",
-                         base->model.max_tokens > 0 ? base->model.max_tokens : 4096);
-  yyjson_mut_obj_add_real(mdoc, model, "temperature", base->model.temperature);
+  if (base->default_model && base->default_model[0])
+    yyjson_mut_obj_add_val(mdoc, root, "default_model", mut_str(mdoc, base->default_model));
+  if (base->model_count > 0 && base->models) {
+    yyjson_mut_val *mobj = yyjson_mut_obj(mdoc);
+    yyjson_mut_obj_add_val(mdoc, root, "models", mobj);
+    for (i = 0; i < base->model_count; i++) {
+      if (!base->models[i].alias || !base->models[i].alias[0]) continue;
+      yyjson_mut_obj_add_val(mdoc, mobj, base->models[i].alias,
+                             plan_mut_model_obj(mdoc, &base->models[i]));
+    }
+  }
+  if (base->role_count > 0 && base->roles) {
+    yyjson_mut_val *robj = yyjson_mut_obj(mdoc);
+    yyjson_mut_obj_add_val(mdoc, root, "roles", robj);
+    for (i = 0; i < base->role_count; i++) {
+      yyjson_mut_val *ro;
+      if (!base->roles[i].name || !base->roles[i].prompt) continue;
+      ro = yyjson_mut_obj(mdoc);
+      if (base->roles[i].description)
+        yyjson_mut_obj_add_val(mdoc, ro, "description", mut_str(mdoc, base->roles[i].description));
+      if (base->roles[i].model && base->roles[i].model[0])
+        yyjson_mut_obj_add_val(mdoc, ro, "model", mut_str(mdoc, base->roles[i].model));
+      yyjson_mut_obj_add_val(mdoc, ro, "prompt", mut_str(mdoc, base->roles[i].prompt));
+      yyjson_mut_obj_add_val(mdoc, robj, base->roles[i].name, ro);
+    }
+  }
+  {
+    yyjson_mut_val *tobj = yyjson_mut_obj(mdoc);
+    yyjson_mut_obj_add_val(mdoc, root, "telemetry", tobj);
+    yyjson_mut_obj_add_bool(mdoc, tobj, "enabled", base->telemetry.enabled ? true : false);
+    if (base->telemetry.path && base->telemetry.path[0])
+      yyjson_mut_obj_add_val(mdoc, tobj, "path", mut_str(mdoc, base->telemetry.path));
+    if (base->telemetry.ttl_sec > 0)
+      yyjson_mut_obj_add_int(mdoc, tobj, "ttl_sec", base->telemetry.ttl_sec);
+    yyjson_mut_obj_add_real(mdoc, tobj, "ewma_alpha", base->telemetry.ewma_alpha);
+    yyjson_mut_obj_add_real(mdoc, tobj, "hysteresis", base->telemetry.hysteresis);
+  }
+  if (base->dag_runtime.approve || base->dag_runtime.resume ||
+      (base->dag_runtime.record_dir && base->dag_runtime.record_dir[0]) ||
+      base->dag_runtime.on_tool_fail_llm) {
+    yyjson_mut_val *dobj = yyjson_mut_obj(mdoc);
+    yyjson_mut_obj_add_val(mdoc, root, "dag", dobj);
+    yyjson_mut_obj_add_bool(mdoc, dobj, "approve", base->dag_runtime.approve ? true : false);
+    yyjson_mut_obj_add_bool(mdoc, dobj, "resume", base->dag_runtime.resume ? true : false);
+    if (base->dag_runtime.record_dir && base->dag_runtime.record_dir[0])
+      yyjson_mut_obj_add_val(mdoc, dobj, "record_dir", mut_str(mdoc, base->dag_runtime.record_dir));
+    if (base->dag_runtime.on_tool_fail_llm) {
+      yyjson_mut_val *otf = yyjson_mut_obj(mdoc);
+      yyjson_mut_obj_add_bool(mdoc, otf, "llm", true);
+      yyjson_mut_obj_add_int(mdoc, otf, "max_calls", base->dag_runtime.on_tool_fail_max_calls);
+      yyjson_mut_obj_add_val(mdoc, dobj, "on_tool_fail", otf);
+    }
+  }
 
   tools = yyjson_mut_obj(mdoc);
   yyjson_mut_obj_add_val(mdoc, root, "capability_matrix", tools);
@@ -1270,6 +1370,17 @@ int plan_materialize_config(const agent_config_t *base, const char *dags_json,
                          mut_str(mdoc, base->tools.root && base->tools.root[0] ? base->tools.root : "."));
   yyjson_mut_obj_add_int(mdoc, tools, "max_rounds",
                          base->tools.max_rounds > 0 ? base->tools.max_rounds : 1600);
+  yyjson_mut_obj_add_bool(mdoc, tools, "shell_enabled", base->tools.shell_enabled ? true : false);
+  if (base->tools.http_fetch_enabled) {
+    yyjson_mut_obj_add_bool(mdoc, tools, "http_fetch_enabled", true);
+    if (base->tools.http_allow_hosts && base->tools.http_allow_hosts[0])
+      yyjson_mut_obj_add_val(mdoc, tools, "http_allow_hosts",
+                             mut_str(mdoc, base->tools.http_allow_hosts));
+  }
+  if (base->tools.web_search_enabled) yyjson_mut_obj_add_bool(mdoc, tools, "web_search_enabled", true);
+  if (base->tools.web_fetch_enabled) yyjson_mut_obj_add_bool(mdoc, tools, "web_fetch_enabled", true);
+  if (base->tools.context_chars > 0)
+    yyjson_mut_obj_add_int(mdoc, tools, "context_chars", base->tools.context_chars);
   if (base->tools.command_count > 0) {
     cmds = yyjson_mut_arr(mdoc);
     yyjson_mut_obj_add_val(mdoc, tools, "commands", cmds);

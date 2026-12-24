@@ -35,6 +35,8 @@ tests/test_neo_events
 tests/test_dag_govern
 tests/test_tool_guard
 tests/test_config_roles
+tests/test_multi_model
+tests/test_telemetry_bench
 tests/fixtures/.tmp_memory.vdb
 tests/fixtures/.tmp_memory.vdb.txts
 tests/fixtures/.tmp_memory_ignore.vdb

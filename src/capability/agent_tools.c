@@ -122,7 +122,7 @@ static void neo_json_escape(const char *in, NeoBuf *b) {
   }
 }
 
-static int neo_build_tools_json(NeoBuf *b, const agent_config_t *conf) {
+static int neo_build_tools_json(NeoBuf *b, const agent_config_t *conf, const char *query_hint) {
   capability_matrix_t m;
   char *json;
   int r;
@@ -131,7 +131,7 @@ static int neo_build_tools_json(NeoBuf *b, const agent_config_t *conf) {
     capability_matrix_free(&m);
     return -1;
   }
-  json = capability_matrix_tools_json(&m);
+  json = capability_matrix_tools_json_for_task(&m, conf ? &conf->model.driver : NULL, query_hint);
   capability_matrix_free(&m);
   if (!json) return -1;
   r = neo_buf_append(b, json, 0);
@@ -2711,6 +2711,10 @@ static void compact_tool_hist(const agent_config_t *conf, const char *root_real,
   static unsigned seq;
   if (!conf || !root_real || !hist || !hist->s) return;
   limit = conf->tools.context_chars;
+  /* 若当前模型配置了更紧的 driver.context_chars，优先按模型窗口压缩历史。 */
+  if (conf->model.driver.context_chars > 0 &&
+      (limit <= 0 || conf->model.driver.context_chars < limit))
+    limit = conf->model.driver.context_chars;
   if (limit <= 0 || (int)hist->len <= limit) return;
 #if !defined(__APPLE__) && !defined(__linux__)
   return;
@@ -3456,7 +3460,7 @@ int agent_run_with_tools(
     if (round > 0) compact_tool_hist(conf, root_real, &hist);
     if (hist.len > 0 && hist.s) neo_buf_append(&body, hist.s, hist.len);
     neo_buf_append(&body, "],\"tools\":", 0);
-    if (neo_build_tools_json(&body, conf) != 0) {
+    if (neo_build_tools_json(&body, conf, user_message) != 0) {
       neo_buf_free(&body);
       neo_buf_free(&hist);
       return -1;

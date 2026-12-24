@@ -10,6 +10,10 @@
 /* 1 表示已开启（环境变量 NEO_EVENTS=1/true/yes/on）。 */
 int neo_events_enabled(void);
 
+/* 绑定当前进程运行的 release_id，供事件、dag.record_dir 与 Telemetry 统一追溯。 */
+void neo_events_set_release_id(const char *rel_id);
+const char *neo_events_release_id(void);
+
 /*
  * 写一行事件。name 必填；detail 可空（会截断并 JSON 转义）。
  * ok：1 成功 / 0 失败；ms：耗时毫秒（未知可传 0）。

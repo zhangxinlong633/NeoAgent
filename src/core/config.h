@@ -5,13 +5,28 @@
 
 typedef struct yyjson_val yyjson_val;
 
+/*
+ * 模型交互驱动配置（Model Driver）：将不同模型的交互习性抽象为正交参数，
+ * 避免对强推理模型与本地轻量模型使用同一套上下文窗口与工具暴露规模。
+ */
 typedef struct {
+  char *prompt_style;     /* "default" | "concise" | "scaffolded" */
+  char *tool_mode;        /* "native" | "compact" */
+  char *edit_mode;        /* "default" | "patch" | "edit_file" | "block" */
+  int max_tools_per_turn; /* 0 = 不限制；>0 时按顺序裁剪送入模型的工具数 */
+  int context_chars;      /* 0 = 沿用 capability_matrix.context_chars */
+} model_driver_t;
+
+typedef struct {
+  char *alias;            /* 多模型池中的别名；单 model 兼容时可为 NULL */
   char *provider;
   char *base_url;
   char *name;
   char *api_key;
   int max_tokens;
   double temperature;
+  int tier;               /* 自声明基线档位 0..4（L0..L4）；-1 表示未声明 */
+  model_driver_t driver;
 } model_config_t;
 
 typedef struct {
@@ -46,10 +61,11 @@ typedef struct {
   int max_chars_per_file;
 } rules_config_t;
 
-/* 会话内角色：--role 切换；prompt 注入 ## Role */
+/* 会话内角色：--role 切换；prompt 注入 ## Role；可选绑定 models 中的模型别名 */
 typedef struct {
   char *name;
   char *description; /* 可选 */
+  char *model;       /* 可选：引用顶层 models 别名 */
   char *prompt;      /* 必填 */
 } neo_role_t;
 
@@ -147,8 +163,17 @@ typedef struct {
   int route_else_count;
   dag_route_case_t *route_cases;
   int route_case_count;
-  int retry_max; /* 仅 tool：首次失败后的额外尝试次数，0..3 */
+  int retry_max;   /* tool 或 llm：首次失败/校验不通过后的额外尝试次数，0..3 */
   int timeout_sec; /* 仅 tool：0=不覆盖矩阵；1..600 覆盖本次墙钟 */
+  /* 仅 llm：节点级异构模型路由、角色注入、升级与确定性校验门禁 */
+  char *model;              /* 可选：显式引用 models 池别名（优先于 role.model） */
+  char *role;               /* 可选：引用 roles 池角色名 */
+  int min_tier;             /* 可选：0..4 能力档位门槛；-1 表示未设置 */
+  char *escalate_to;        /* 可选：重试耗尽或失败时升级到的模型别名 */
+  int validate_json;        /* 1：要求输出为合法 JSON（兼容 Markdown 围栏） */
+  char **validate_contains; /* 可选：输出必须包含的子串（最多 8 项） */
+  int validate_contains_count;
+  char *validate_tool;      /* 可选：矩阵内校验能力名，将本步输出传参校验 */
 } dag_step_t;
 
 typedef struct {
@@ -177,8 +202,21 @@ typedef struct {
   char *record_dir;           /* 非空则每次运行写一份 JSONL，并为 resume 放检查点 */
 } dag_runtime_config_t;
 
+/* 实时认知 Telemetry 配置（顶层键 "telemetry"）。后台轮转微探针默认关闭（0）。 */
+typedef struct {
+  int enabled;            /* 1（默认）：启用水位表读写与被动信号记录；0：关闭 */
+  char *path;             /* JSONL 路径，默认 ".neo/telemetry.jsonl" */
+  int ttl_sec;            /* 实时水位有效窗口（秒），默认 3600 */
+  int probe_interval_sec; /* daemon 轮转微探针周期（秒），0=关，建议 60 */
+  double ewma_alpha;      /* EWMA 平滑权重 (0,1]，默认 0.25 */
+  double hysteresis;      /* 升档滞回分差，默认 4.0（防抖动） */
+} telemetry_config_t;
+
 typedef struct {
   model_config_t model;
+  char *default_model;    /* 可选：顶层 models{} 默认选用的别名 */
+  model_config_t *models; /* 可选：顶层 models{} 多模型池 */
+  int model_count;
   bootstrap_config_t bootstrap;
   soul_config_t soul;
   rules_config_t rules;
@@ -187,6 +225,7 @@ typedef struct {
   tools_config_t tools;
   plan_config_t plan;
   dag_runtime_config_t dag_runtime;
+  telemetry_config_t telemetry;
   char *dag_directory; /* optional DAG pack dir (one workflow per file) */
   dag_t *dags;
   int dag_count;
@@ -201,6 +240,17 @@ int config_load_file(agent_config_t *c, const char *path);
 void config_apply_env(agent_config_t *c);
 const dag_t *config_find_dag(const agent_config_t *c, const char *name);
 const neo_role_t *config_find_role(const agent_config_t *c, const char *name);
+const model_config_t *config_find_model(const agent_config_t *c, const char *alias);
+/* 按最低档位 min_tier 从模型池挑选达标模型；优先 prefer_alias，否则取达标中 tier 最低者。 */
+const model_config_t *config_find_model_by_tier(const agent_config_t *c, int min_tier,
+                                                const char *prefer_alias);
+/* 覆盖默认模型：若 name_or_alias 命中 models 池别名则整条切过去，否则仅覆写 model.name。 */
+int config_apply_model_override(agent_config_t *c, const char *name_or_alias);
+/* 构造临时只读配置视图，将 active model 替换为 m；禁止对 dst_view 调用 config_free。 */
+void config_view_with_model(agent_config_t *dst_view, const agent_config_t *src,
+                            const model_config_t *m);
+/* 将 Model Driver 的交互提示（concise/scaffolded/edit_mode）追加到系统提示缓冲。 */
+void config_append_driver_hint(char *buf, size_t cap, const model_driver_t *drv);
 
 /*
  * 解析资产路径（能力目录 / DAG 目录 / 脚本）。
@@ -216,5 +266,8 @@ void config_set_config_dir(const char *config_path);
 
 /* 追加单个 workflow 对象（内联数组或目录文件共用）。err_ctx 用于错误路径文案。 */
 int config_append_dag_val(agent_config_t *c, yyjson_val *wobj, const char *err_ctx);
+
+/* 校验单条 DAG 的步骤、依赖、路由、循环及对 conf 中模型/角色的引用合法性。成功返回 0。 */
+int config_validate_one_dag(const agent_config_t *c, const dag_t *wf);
 
 #endif

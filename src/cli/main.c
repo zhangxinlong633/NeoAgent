@@ -8,11 +8,14 @@
 #include "config.h"
 #include "daemon.h"
 #include "llm.h"
+#include "neo_bench.h"
 #include "neo_events.h"
+#include "neo_govern.h"
 #include "neo_md_term.h"
 #include "neo_memory.h"
 #include "neo_prompt.h"
 #include "neo_session.h"
+#include "neo_telemetry.h"
 #include "plan.h"
 #include "dag.h"
 #include "yyjson.h"
@@ -72,6 +75,14 @@ static void print_usage(const char *prog) {
   fprintf(stderr, "       %s [OPTIONS] run NAME|\"task\" [--steps N] [-o FILE]\n", prog);
   fprintf(stderr, "       %s [OPTIONS] memory recall \"query\"\n", prog);
   fprintf(stderr, "       %s [OPTIONS] memory store \"note\"\n", prog);
+  fprintf(stderr, "       %s [OPTIONS] bench [--runs N] [--all] [--tune-driver] [--no-cache] [--ref-only] [-j]\n", prog);
+  fprintf(stderr, "       %s [OPTIONS] telemetry [-j|--prom]\n", prog);
+  fprintf(stderr, "       %s [OPTIONS] release [--tag TAG] [-o FILE]\n", prog);
+  fprintf(stderr, "       %s [OPTIONS] verify-proposal FILE [-j]\n", prog);
+  fprintf(stderr, "       %s [OPTIONS] promote FILE [--target-dir DIR] [--reason TEXT] [--force]\n", prog);
+  fprintf(stderr, "       %s [OPTIONS] rollback [--name NAME] [-j]\n", prog);
+  fprintf(stderr, "       %s [OPTIONS] shadow DAG --candidate ALIAS [--baseline ALIAS] [-j] [-o FILE]\n", prog);
+  fprintf(stderr, "       %s [OPTIONS] doctor [-j]\n", prog);
   fprintf(stderr, "Options:\n");
   fprintf(stderr, "  -c, --config PATH   Config file (default: config/config.json5)\n");
   fprintf(stderr, "  -C, --chdir DIR     Run as if started in DIR (sandbox root; config still found)\n");
@@ -101,6 +112,14 @@ static void print_usage(const char *prog) {
   fprintf(stderr, "  run NAME|\"task\"     Run named DAG, or plan+execute a task\n");
   fprintf(stderr, "  memory recall Q     Dry-run local memory recall (no LLM); text on stdout\n");
   fprintf(stderr, "  memory store TEXT   Append note into local vector DB (not MEMORY.md)\n");
+  fprintf(stderr, "  bench               Run 4-dim baseline (--all pool, --tune-driver, --ref-only)\n");
+  fprintf(stderr, "  telemetry           Show live cognitive telemetry (-j JSON, --prom Prometheus)\n");
+  fprintf(stderr, "  release             Emit sanitized release.manifest snapshot (no api_key)\n");
+  fprintf(stderr, "  verify-proposal F   Validate proposed capability/DAG and emit Evidence Card\n");
+  fprintf(stderr, "  promote F           Verify and promote proposal with audit trail & rollback\n");
+  fprintf(stderr, "  rollback            Roll back the latest (or --name) promoted asset\n");
+  fprintf(stderr, "  shadow DAG          Run baseline vs candidate model on DAG and diff outputs\n");
+  fprintf(stderr, "  doctor              Zero-token system health check (models/matrix/DAGs/telemetry)\n");
 }
 
 /* 助手正文输出：结果/总结分段上色；Markdown 走 md4c；失败则回退原文。 */
@@ -520,6 +539,29 @@ int main(int argc, char **argv) {
   const char *memory_arg = NULL;
   int plan_mode = 0;
   int run_mode = 0;
+  int bench_mode = 0;
+  int bench_runs = 1;
+  int bench_use_cache = 1;
+  int bench_ref_only = 0;
+  int bench_all = 0;
+  int bench_tune_driver = 0;
+  int telemetry_mode = 0;
+  int telemetry_prom = 0;
+  int release_mode = 0;
+  const char *release_tag = NULL;
+  int verify_prop_mode = 0;
+  int promote_mode = 0;
+  int rollback_mode = 0;
+  const char *rollback_name = NULL;
+  const char *proposal_path = NULL;
+  const char *promote_target_dir = NULL;
+  const char *promote_reason = NULL;
+  int promote_force = 0;
+  int shadow_mode = 0;
+  const char *shadow_dag = NULL;
+  const char *shadow_baseline = NULL;
+  const char *shadow_candidate = NULL;
+  int doctor_mode = 0;
   int legacy_plan_run = 0;
   const char *plan_out = NULL; /* -o：plan/run 存 DAG；chat 写回复 */
   int out_json = 0;
@@ -641,6 +683,137 @@ int main(int argc, char **argv) {
       fprintf(stderr, "neo: 'workflow' was removed; use 'dag run NAME' or 'run NAME'\n");
       return 1;
     }
+    if (strcmp(argv[arg_start], "bench") == 0) {
+      bench_mode = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "telemetry") == 0) {
+      telemetry_mode = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--prom") == 0) {
+      telemetry_prom = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "release") == 0) {
+      release_mode = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--tag") == 0) {
+      if (arg_start + 1 >= argc) { fprintf(stderr, "neo: --tag requires TAG\n"); return 1; }
+      release_tag = argv[arg_start + 1];
+      arg_start += 2;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "verify-proposal") == 0) {
+      if (arg_start + 1 >= argc) {
+        fprintf(stderr, "neo: verify-proposal requires FILE\n");
+        return 1;
+      }
+      verify_prop_mode = 1;
+      proposal_path = argv[arg_start + 1];
+      arg_start += 2;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "promote") == 0) {
+      if (arg_start + 1 >= argc) {
+        fprintf(stderr, "neo: promote requires FILE\n");
+        return 1;
+      }
+      promote_mode = 1;
+      proposal_path = argv[arg_start + 1];
+      arg_start += 2;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--target-dir") == 0) {
+      if (arg_start + 1 >= argc) { fprintf(stderr, "neo: --target-dir requires DIR\n"); return 1; }
+      promote_target_dir = argv[arg_start + 1];
+      arg_start += 2;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--reason") == 0) {
+      if (arg_start + 1 >= argc) { fprintf(stderr, "neo: --reason requires TEXT\n"); return 1; }
+      promote_reason = argv[arg_start + 1];
+      arg_start += 2;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--force") == 0) {
+      promote_force = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "shadow") == 0) {
+      if (arg_start + 1 >= argc) {
+        fprintf(stderr, "neo: shadow requires DAG_NAME\n");
+        return 1;
+      }
+      shadow_mode = 1;
+      shadow_dag = argv[arg_start + 1];
+      arg_start += 2;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--baseline") == 0) {
+      if (arg_start + 1 >= argc) { fprintf(stderr, "neo: --baseline requires MODEL_ALIAS\n"); return 1; }
+      shadow_baseline = argv[arg_start + 1];
+      arg_start += 2;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--candidate") == 0) {
+      if (arg_start + 1 >= argc) { fprintf(stderr, "neo: --candidate requires MODEL_ALIAS\n"); return 1; }
+      shadow_candidate = argv[arg_start + 1];
+      arg_start += 2;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "doctor") == 0) {
+      doctor_mode = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--runs") == 0) {
+      if (arg_start + 1 >= argc) { fprintf(stderr, "neo: --runs requires N (1..5)\n"); return 1; }
+      bench_runs = atoi(argv[arg_start + 1]);
+      if (bench_runs < 1 || bench_runs > 5) {
+        fprintf(stderr, "neo: --runs must be 1..5\n");
+        return 1;
+      }
+      arg_start += 2;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--no-cache") == 0) {
+      bench_use_cache = 0;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--ref-only") == 0) {
+      bench_ref_only = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--all") == 0) {
+      bench_all = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--tune-driver") == 0) {
+      bench_tune_driver = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "rollback") == 0) {
+      rollback_mode = 1;
+      arg_start++;
+      continue;
+    }
+    if (strcmp(argv[arg_start], "--name") == 0) {
+      if (arg_start + 1 >= argc) { fprintf(stderr, "neo: --name requires NAME\n"); return 1; }
+      rollback_name = argv[arg_start + 1];
+      arg_start += 2;
+      continue;
+    }
     if (strcmp(argv[arg_start], "--socket") == 0) {
       if (arg_start + 1 >= argc) { fprintf(stderr, "neo: --socket requires PATH\n"); return 1; }
       socket_path = argv[arg_start + 1];
@@ -729,6 +902,8 @@ int main(int argc, char **argv) {
 
   /* 无参数且站在终端上：这就是开机后的默认壳，不是缺了子命令。登录壳的 argv[0] 以 - 开头。 */
   if (!daemon_mode && !plan_mode && !run_mode && !memory_mode && !dag_mode &&
+      !bench_mode && !telemetry_mode && !release_mode && !verify_prop_mode && !promote_mode &&
+      !rollback_mode && !shadow_mode && !doctor_mode &&
       arg_start >= argc &&
       (isatty(STDIN_FILENO) || (argv[0] && argv[0][0] == '-'))) {
     shell_mode = 1;
@@ -765,15 +940,155 @@ int main(int argc, char **argv) {
       return 1;
     }
     config_apply_env(&conf);
-    if (model_override) {
-      free(conf.model.name);
-      conf.model.name = malloc(strlen(model_override) + 1);
-      if (conf.model.name) strcpy(conf.model.name, model_override);
+    if (model_override) config_apply_model_override(&conf, model_override);
+    {
+      char rel_id[32];
+      neo_govern_compute_release_id(&conf, rel_id, sizeof(rel_id));
+      neo_events_set_release_id(rel_id);
     }
     neo_events_emit("session_start", 1, 0, d_n > 0 && d_ids ? d_ids[0] : "daemon");
     r = socket_path ? run_daemon_socket(&conf, socket_path, debug, verbose, d_ids, d_n)
                     : run_daemon_stdin(&conf, debug, verbose, render, d_ids, d_n);
     neo_session_free_ids(d_ids, d_n);
+    config_free(&conf);
+    return r != 0;
+  }
+
+  if (bench_mode) {
+    agent_config_t conf;
+    char rel_id[32];
+    int r;
+    if (bench_ref_only) {
+      config_set_config_dir(config_path);
+      return neo_bench_print_reference(stdout, out_json) != 0;
+    }
+    config_init(&conf);
+    if (config_load_file(&conf, config_path) != 0) {
+      fprintf(stderr, "neo: failed to load config from %s\n", config_path);
+      config_free(&conf);
+      return 1;
+    }
+    config_apply_env(&conf);
+    if (model_override) config_apply_model_override(&conf, model_override);
+    neo_govern_compute_release_id(&conf, rel_id, sizeof(rel_id));
+    neo_events_set_release_id(rel_id);
+    if (bench_tune_driver)
+      r = neo_bench_tune_driver(&conf, bench_runs, out_json, stdout);
+    else if (bench_all)
+      r = neo_bench_run_all(&conf, bench_runs, bench_use_cache, out_json, stdout);
+    else
+      r = neo_bench_run(&conf, bench_runs, bench_use_cache, out_json, stdout);
+    config_free(&conf);
+    return r != 0;
+  }
+
+  if (telemetry_mode) {
+    agent_config_t conf;
+    int r;
+    config_init(&conf);
+    if (config_load_file(&conf, config_path) != 0) {
+      fprintf(stderr, "neo: failed to load config from %s\n", config_path);
+      config_free(&conf);
+      return 1;
+    }
+    config_apply_env(&conf);
+    r = telemetry_prom ? neo_telemetry_print_prometheus(&conf, stdout)
+                       : neo_telemetry_print_summary(&conf, stdout, out_json);
+    config_free(&conf);
+    return r != 0;
+  }
+
+  if (release_mode) {
+    agent_config_t conf;
+    int r;
+    config_init(&conf);
+    if (config_load_file(&conf, config_path) != 0) {
+      fprintf(stderr, "neo: failed to load config from %s\n", config_path);
+      config_free(&conf);
+      return 1;
+    }
+    config_apply_env(&conf);
+    r = neo_govern_emit_release_manifest(&conf, release_tag, plan_out, stdout);
+    config_free(&conf);
+    return r != 0;
+  }
+
+  if (verify_prop_mode) {
+    agent_config_t conf;
+    int r;
+    config_init(&conf);
+    if (config_load_file(&conf, config_path) != 0) {
+      fprintf(stderr, "neo: failed to load config from %s\n", config_path);
+      config_free(&conf);
+      return 1;
+    }
+    config_apply_env(&conf);
+    r = neo_govern_verify_proposal(&conf, proposal_path, out_json, stdout);
+    config_free(&conf);
+    return r != 0;
+  }
+
+  if (promote_mode) {
+    agent_config_t conf;
+    int r;
+    config_init(&conf);
+    if (config_load_file(&conf, config_path) != 0) {
+      fprintf(stderr, "neo: failed to load config from %s\n", config_path);
+      config_free(&conf);
+      return 1;
+    }
+    config_apply_env(&conf);
+    r = neo_govern_promote_proposal(&conf, proposal_path, promote_target_dir,
+                                    promote_reason, promote_force, stdout);
+    config_free(&conf);
+    return r != 0;
+  }
+
+  if (rollback_mode) {
+    agent_config_t conf;
+    int r;
+    config_init(&conf);
+    if (config_load_file(&conf, config_path) != 0) {
+      fprintf(stderr, "neo: failed to load config from %s\n", config_path);
+      config_free(&conf);
+      return 1;
+    }
+    config_apply_env(&conf);
+    r = neo_govern_rollback_promotion(&conf, rollback_name, out_json, stdout);
+    config_free(&conf);
+    return r != 0;
+  }
+
+  if (doctor_mode) {
+    agent_config_t conf;
+    int r;
+    config_init(&conf);
+    if (config_load_file(&conf, config_path) != 0) {
+      fprintf(stderr, "neo: failed to load config from %s\n", config_path);
+      config_free(&conf);
+      return 1;
+    }
+    config_apply_env(&conf);
+    r = neo_govern_doctor(&conf, out_json, stdout);
+    config_free(&conf);
+    return r != 0;
+  }
+
+  if (shadow_mode) {
+    agent_config_t conf;
+    char rel_id[32];
+    int r;
+    config_init(&conf);
+    if (config_load_file(&conf, config_path) != 0) {
+      fprintf(stderr, "neo: failed to load config from %s\n", config_path);
+      config_free(&conf);
+      return 1;
+    }
+    config_apply_env(&conf);
+    neo_govern_compute_release_id(&conf, rel_id, sizeof(rel_id));
+    neo_events_set_release_id(rel_id);
+    r = neo_govern_shadow_run(&conf, shadow_dag, shadow_baseline, shadow_candidate,
+                              verbose, out_json, plan_out, stdout);
     config_free(&conf);
     return r != 0;
   }
@@ -807,10 +1122,11 @@ int main(int argc, char **argv) {
       return 1;
     }
     config_apply_env(&conf);
-    if (model_override) {
-      free(conf.model.name);
-      conf.model.name = malloc(strlen(model_override) + 1);
-      if (conf.model.name) strcpy(conf.model.name, model_override);
+    if (model_override) config_apply_model_override(&conf, model_override);
+    {
+      char rel_id[32];
+      neo_govern_compute_release_id(&conf, rel_id, sizeof(rel_id));
+      neo_events_set_release_id(rel_id);
     }
     r = dag_run(&conf, dag_name, &out, verbose);
     if (r == 0 && out) fputs(out, stdout);
@@ -843,10 +1159,11 @@ int main(int argc, char **argv) {
       return 1;
     }
     config_apply_env(&conf);
-    if (model_override) {
-      free(conf.model.name);
-      conf.model.name = malloc(strlen(model_override) + 1);
-      if (conf.model.name) strcpy(conf.model.name, model_override);
+    if (model_override) config_apply_model_override(&conf, model_override);
+    {
+      char rel_id[32];
+      neo_govern_compute_release_id(&conf, rel_id, sizeof(rel_id));
+      neo_events_set_release_id(rel_id);
     }
     /* run：若首参精确匹配已加载图名 → 直接跑 DAG，不经 planner */
     if (run_mode && config_find_dag(&conf, argv[arg_start])) {
@@ -944,10 +1261,11 @@ int main(int argc, char **argv) {
     return 1;
   }
   config_apply_env(&conf);
-  if (model_override) {
-    free(conf.model.name);
-    conf.model.name = malloc(strlen(model_override) + 1);
-    if (conf.model.name) strcpy(conf.model.name, model_override);
+  if (model_override) config_apply_model_override(&conf, model_override);
+  {
+    char rel_id[32];
+    neo_govern_compute_release_id(&conf, rel_id, sizeof(rel_id));
+    neo_events_set_release_id(rel_id);
   }
 
   char *system_prompt = malloc(SYSTEM_MAX);
@@ -1093,9 +1411,13 @@ int main(int argc, char **argv) {
     strncat(system_prompt, "\n\n", SYSTEM_MAX - strlen(system_prompt) - 1);
     strncat(system_prompt, role->prompt, SYSTEM_MAX - strlen(system_prompt) - 1);
     strncat(system_prompt, "\n", SYSTEM_MAX - strlen(system_prompt) - 1);
+    /* 若角色绑定了模型别名且命令行未显式指定 -m，则本轮切换至角色绑定的模型与驱动。 */
+    if (!model_override && role->model && role->model[0])
+      config_apply_model_override(&conf, role->model);
     if (verbose || debug)
       fprintf(stderr, "neo role: %s\n", role->name);
   }
+  config_append_driver_hint(system_prompt, SYSTEM_MAX, &conf.model.driver);
 
   if (debug)
     debug_print_request(&conf, conf.model.base_url, conf.model.name, conf.model.max_tokens, conf.model.temperature,

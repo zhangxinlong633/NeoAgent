@@ -7,6 +7,8 @@
 #include "capability_matrix.h"
 #include "llm.h"
 #include "neo_events.h"
+#include "neo_govern.h"
+#include "neo_telemetry.h"
 #include "yyjson.h"
 #include <errno.h>
 #include <limits.h>
@@ -738,58 +740,305 @@ static char *dag_append_prior_outputs(char *prompt, const dag_out_map_t *map, in
   return prompt;
 }
 
-static int dag_run_llm_step(const agent_config_t *conf, const char *dag_name, const dag_step_t *st,
-                           dag_out_map_t *map, int *map_n, char **prev_io) {
+/*
+ * 校验 LLM 节点输出（确定性裁判路标）：
+ * 1) validate_json：剥离可选 Markdown ```json 围栏后用 yyjson 校验是否为合法 JSON；
+ * 2) validate_contains：逐项检查必需子串；
+ * 3) validate_tool：调用 Capability Matrix 内只读/校验能力，返回 ERROR: 视为不通过。
+ * 返回 0 表示通过，-1 表示失败（reason 写入简洁原因供重试/升级反馈）。
+ */
+static int dag_validate_llm_output(const agent_config_t *view, const char *root_real,
+                                   const dag_step_t *st, const char *text,
+                                   char *reason, size_t reason_cap) {
+  int i;
+  const char *body = text ? text : "";
+  if (reason && reason_cap > 0) reason[0] = '\0';
+  if (!st) return 0;
+
+  if (st->validate_json) {
+    const char *p = body;
+    const char *end;
+    size_t len;
+    yyjson_doc *doc;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (strncmp(p, "```", 3) == 0) {
+      const char *nl = strchr(p + 3, '\n');
+      if (nl) p = nl + 1;
+      end = strstr(p, "```");
+      len = end ? (size_t)(end - p) : strlen(p);
+    } else {
+      len = strlen(p);
+    }
+    while (len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t' || p[len - 1] == '\n' ||
+                       p[len - 1] == '\r'))
+      len--;
+    doc = (len > 0) ? yyjson_read(p, len, 0) : NULL;
+    if (!doc) {
+      if (reason && reason_cap > 0)
+        snprintf(reason, reason_cap, "output is not valid JSON");
+      return -1;
+    }
+    yyjson_doc_free(doc);
+  }
+
+  for (i = 0; i < st->validate_contains_count; i++) {
+    const char *needle = st->validate_contains[i];
+    if (needle && needle[0] && !strstr(body, needle)) {
+      if (reason && reason_cap > 0)
+        snprintf(reason, reason_cap, "missing required text '%s'", needle);
+      return -1;
+    }
+  }
+
+  if (st->validate_tool && st->validate_tool[0]) {
+    yyjson_mut_doc *mdoc = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *mroot;
+    char *args_json = NULL;
+    char *vout = NULL;
+    size_t vlen = 0;
+    int rc;
+    if (!mdoc) {
+      if (reason && reason_cap > 0) snprintf(reason, reason_cap, "oom building validator args");
+      return -1;
+    }
+    mroot = yyjson_mut_obj(mdoc);
+    yyjson_mut_doc_set_root(mdoc, mroot);
+    yyjson_mut_obj_add_str(mdoc, mroot, "output", body);
+    args_json = yyjson_mut_write(mdoc, 0, NULL);
+    yyjson_mut_doc_free(mdoc);
+    if (!args_json) {
+      if (reason && reason_cap > 0) snprintf(reason, reason_cap, "validator args serialize failed");
+      return -1;
+    }
+    rc = neo_dispatch_tool(view, root_real, st->validate_tool, args_json, &vout, &vlen, 0);
+    free(args_json);
+    if (rc != 0 || (vout && strncmp(vout, "ERROR:", 6) == 0)) {
+      if (reason && reason_cap > 0) {
+        snprintf(reason, reason_cap, "validator '%s' rejected: %.180s", st->validate_tool,
+                 (vout && vout[0]) ? vout : "dispatch failed");
+      }
+      free(vout);
+      return -1;
+    }
+    free(vout);
+  }
+  return 0;
+}
+
+/*
+ * 执行单个 LLM 节点，支持：
+ * - 节点级模型别名（st->model）与角色绑定模型（role->model）；
+ * - 最低能力档位门控（st->min_tier）：当前模型不达标时自动在模型池寻找达标模型，无达标则拒跑；
+ * - 确定性校验（validate_json / validate_contains / validate_tool）+ 局部重试（retry_max）；
+ * - 重试耗尽或调用失败后自动升级到更强模型（st->escalate_to）。
+ */
+static int dag_run_llm_step(const agent_config_t *conf, const char *root_real, const char *dag_name,
+                            const dag_step_t *st, dag_out_map_t *map, int *map_n, char **prev_io) {
   const char *ids[DAG_MAX_STEPS];
   const char *texts[DAG_MAX_STEPS];
-  char *prompt = NULL;
-  llm_response_t resp;
-  const char *sys =
-      "You are a Neo DAG worker step. Follow the user instruction. "
-      "If prior step outputs are included below, treat them as given context and "
-      "never ask the human to paste or re-send earlier drafts.";
+  const neo_role_t *role = NULL;
+  const model_config_t *chosen = NULL;
+  const model_config_t *esc_model = NULL;
+  char *base_prompt = NULL;
   int i;
+  int max_attempts;
+  int escalated = 0;
+  char fail_reason[256];
+
+  if (st->role && st->role[0]) role = config_find_role(conf, st->role);
+  if (st->model && st->model[0])
+    chosen = config_find_model(conf, st->model);
+  else if (role && role->model && role->model[0])
+    chosen = config_find_model(conf, role->model);
+  if (!chosen) chosen = &conf->model;
+
+  if (st->escalate_to && st->escalate_to[0])
+    esc_model = config_find_model(conf, st->escalate_to);
+
+  /* 能力档位准入门控与认知熔断：优先读取实时 Telemetry 水位，再回退静态 model.tier。 */
+  if (st->min_tier >= 0) {
+    double live_score = -1.0;
+    int from_live = 0;
+    int eff_tier = neo_telemetry_effective_tier(conf, chosen, &live_score, &from_live);
+    if (eff_tier < st->min_tier) {
+      int qual_tier = -1;
+      const model_config_t *qual =
+          neo_telemetry_pick_model_by_tier(conf, st->min_tier, st->escalate_to, &qual_tier);
+      if (!qual) {
+        char cur_tier_str[16];
+        if (eff_tier >= 0)
+          snprintf(cur_tier_str, sizeof(cur_tier_str), "L%d", eff_tier);
+        else
+          snprintf(cur_tier_str, sizeof(cur_tier_str), "unset");
+        fprintf(stderr,
+                "neo: DAG:%s step:%s: requires min_tier L%d, current model '%s' is %s and no qualifying model in pool\n",
+                dag_name, st->id, st->min_tier,
+                chosen->alias ? chosen->alias : (chosen->name ? chosen->name : "?"),
+                cur_tier_str);
+        neo_events_emit("dag_tier_blocked", 0, 0, st->id);
+        if ((conf->dag_runtime.record_dir && conf->dag_runtime.record_dir[0]) ||
+            (getenv("NEO_INCIDENT_DIR") && getenv("NEO_INCIDENT_DIR")[0])) {
+          char inc_path[PATH_MAX];
+          char msg[128];
+          snprintf(msg, sizeof(msg), "min_tier L%d not met (current %s)", st->min_tier, cur_tier_str);
+          if (neo_govern_record_incident(conf, dag_name, st->id, "llm", chosen, msg,
+                                         inc_path, sizeof(inc_path)) == 0)
+            fprintf(stderr, "neo: incident saved -> %s\n", inc_path);
+        }
+        return -1;
+      }
+      if (from_live) {
+        fprintf(stderr,
+                "neo: DAG:%s step:%s: cognitive failover (live score=%.1f L%d < L%d) '%s' -> '%s' (L%d)\n",
+                dag_name, st->id, live_score, eff_tier, st->min_tier,
+                chosen->alias ? chosen->alias : (chosen->name ? chosen->name : "?"),
+                qual->alias ? qual->alias : (qual->name ? qual->name : "?"),
+                qual_tier);
+        neo_events_emit("cognitive_failover", 1, 0, qual->alias ? qual->alias : qual->name);
+      } else {
+        fprintf(stderr,
+                "neo: DAG:%s step:%s: min_tier L%d routed '%s' -> '%s' (L%d)\n",
+                dag_name, st->id, st->min_tier,
+                chosen->alias ? chosen->alias : (chosen->name ? chosen->name : "?"),
+                qual->alias ? qual->alias : (qual->name ? qual->name : "?"),
+                qual_tier);
+        neo_events_emit("dag_model_route", 1, 0, qual->alias ? qual->alias : qual->name);
+      }
+      chosen = qual;
+    }
+  }
+
   for (i = 0; i < *map_n; i++) {
     ids[i] = map[i].id;
     texts[i] = map[i].text;
   }
-  prompt = dag_expand_template(st->prompt, *prev_io, ids, texts, *map_n);
-  if (!prompt) {
+  base_prompt = dag_expand_template(st->prompt, *prev_io, ids, texts, *map_n);
+  if (!base_prompt) {
     fprintf(stderr, "neo: DAG:%s step:%s: template expand failed\n", dag_name, st->id);
     return -1;
   }
-  prompt = dag_append_prior_outputs(prompt, map, *map_n);
-  if (st->tools_on) {
-    char *sys_tools = strdup(sys);
-    if (!sys_tools) {
-      free(prompt);
-      return -1;
+  base_prompt = dag_append_prior_outputs(base_prompt, map, *map_n);
+
+  max_attempts = 1 + (st->retry_max > 0 ? st->retry_max : 0);
+  fail_reason[0] = '\0';
+
+  for (;;) {
+    int attempt;
+    agent_config_t view;
+    char sys_buf[16384];
+    config_view_with_model(&view, conf, chosen);
+
+    snprintf(sys_buf, sizeof(sys_buf),
+             "You are a Neo DAG worker step. Follow the user instruction. "
+             "If prior step outputs are included below, treat them as given context and "
+             "never ask the human to paste or re-send earlier drafts.");
+    if (role && role->prompt) {
+      strncat(sys_buf, "\n\n## Role: ", sizeof(sys_buf) - strlen(sys_buf) - 1);
+      strncat(sys_buf, role->name ? role->name : "worker", sizeof(sys_buf) - strlen(sys_buf) - 1);
+      strncat(sys_buf, "\n\n", sizeof(sys_buf) - strlen(sys_buf) - 1);
+      strncat(sys_buf, role->prompt, sizeof(sys_buf) - strlen(sys_buf) - 1);
     }
-    memset(&resp, 0, sizeof(resp));
-    if (agent_run_with_tools(conf, sys_tools, NULL, 0, prompt, &resp) != 0) {
-      fprintf(stderr, "neo: DAG:%s step:%s: llm+tools failed\n", dag_name, st->id);
-      free(sys_tools);
-      free(prompt);
+    config_append_driver_hint(sys_buf, sizeof(sys_buf), &view.model.driver);
+
+    for (attempt = 0; attempt < (escalated ? 1 : max_attempts); attempt++) {
+      llm_response_t resp;
+      char *call_prompt = NULL;
+      int call_rc;
+      long call_t0 = neo_events_now_ms();
+      long call_ms;
+
+      if (fail_reason[0]) {
+        size_t plen = strlen(base_prompt) + strlen(fail_reason) + 192;
+        call_prompt = malloc(plen);
+        if (!call_prompt) {
+          free(base_prompt);
+          return -1;
+        }
+        snprintf(call_prompt, plen,
+                 "%s\n\n---\n[Validation feedback]: Previous attempt failed (%s). "
+                 "Fix the issue and output only the corrected result.",
+                 base_prompt, fail_reason);
+      } else {
+        call_prompt = strdup(base_prompt);
+        if (!call_prompt) {
+          free(base_prompt);
+          return -1;
+        }
+      }
+
+      memset(&resp, 0, sizeof(resp));
+      if (st->tools_on) {
+        call_rc = agent_run_with_tools(&view, sys_buf, NULL, 0, call_prompt, &resp);
+      } else {
+        call_rc = llm_chat(view.model.base_url, view.model.name, view.model.api_key,
+                           view.model.max_tokens, view.model.temperature, sys_buf, call_prompt,
+                           &resp);
+      }
+      call_ms = neo_events_now_ms() - call_t0;
+      free(call_prompt);
+
+      if (call_rc != 0) {
+        snprintf(fail_reason, sizeof(fail_reason), "llm call failed on model '%s'",
+                 view.model.alias ? view.model.alias : (view.model.name ? view.model.name : "?"));
+        (void)neo_telemetry_record_passive(conf, &view.model, 0, attempt + 1, call_ms, 0);
+        llm_response_free(&resp);
+        if (!escalated && attempt + 1 < max_attempts) {
+          fprintf(stderr, "neo: DAG:%s step:%s: %s; retry attempt %d/%d\n",
+                  dag_name, st->id, fail_reason, attempt + 2, max_attempts);
+        }
+        continue;
+      }
+
+      if (dag_validate_llm_output(&view, root_real, st, resp.data ? resp.data : "",
+                                  fail_reason, sizeof(fail_reason)) == 0) {
+        (void)neo_telemetry_record_passive(conf, &view.model, 1, attempt + 1, call_ms, 0);
+        free(base_prompt);
+        dag_map_set(map, map_n, st->id, resp.data ? resp.data : "");
+        free(*prev_io);
+        *prev_io = resp.data ? strdup(resp.data) : strdup("");
+        llm_response_free(&resp);
+        return 0;
+      }
+
+      (void)neo_telemetry_record_passive(conf, &view.model, 0, attempt + 1, call_ms, 0);
+      fprintf(stderr, "neo: DAG:%s step:%s: validation failed (%s)\n", dag_name, st->id,
+              fail_reason);
+      neo_events_emit("dag_llm_validate_fail", 0, 0, fail_reason);
       llm_response_free(&resp);
-      return -1;
+      if (!escalated && attempt + 1 < max_attempts) {
+        fprintf(stderr, "neo: DAG:%s step:%s: retry attempt %d/%d\n",
+                dag_name, st->id, attempt + 2, max_attempts);
+      }
     }
-    free(sys_tools);
-  } else {
-    memset(&resp, 0, sizeof(resp));
-    if (llm_chat(conf->model.base_url, conf->model.name, conf->model.api_key,
-                 conf->model.max_tokens, conf->model.temperature, sys, prompt, &resp) != 0) {
-      fprintf(stderr, "neo: DAG:%s step:%s: llm failed\n", dag_name, st->id);
-      free(prompt);
-      llm_response_free(&resp);
-      return -1;
+
+    /* 若当前模型重试耗尽且配置了更强的 escalate_to 别名，自动升级尝试一次。 */
+    if (!escalated && esc_model && esc_model != chosen) {
+      fprintf(stderr, "neo: DAG:%s step:%s: escalating '%s' -> '%s' (%s)\n",
+              dag_name, st->id,
+              chosen->alias ? chosen->alias : (chosen->name ? chosen->name : "?"),
+              esc_model->alias ? esc_model->alias : (esc_model->name ? esc_model->name : "?"),
+              fail_reason[0] ? fail_reason : "failed");
+      neo_events_emit("dag_llm_escalate", 1, 0,
+                      esc_model->alias ? esc_model->alias : esc_model->name);
+      chosen = esc_model;
+      escalated = 1;
+      continue;
     }
+    break;
   }
-  free(prompt);
-  dag_map_set(map, map_n, st->id, resp.data ? resp.data : "");
-  free(*prev_io);
-  *prev_io = resp.data ? strdup(resp.data) : strdup("");
-  llm_response_free(&resp);
-  return 0;
+
+  fprintf(stderr, "neo: DAG:%s step:%s: llm failed (%s)\n", dag_name, st->id,
+          fail_reason[0] ? fail_reason : "unknown");
+  if ((conf->dag_runtime.record_dir && conf->dag_runtime.record_dir[0]) ||
+      (getenv("NEO_INCIDENT_DIR") && getenv("NEO_INCIDENT_DIR")[0])) {
+    char inc_path[PATH_MAX];
+    if (neo_govern_record_incident(conf, dag_name, st->id, "llm", chosen,
+                                   fail_reason[0] ? fail_reason : "llm failed",
+                                   inc_path, sizeof(inc_path)) == 0)
+      fprintf(stderr, "neo: incident saved -> %s\n", inc_path);
+  }
+  free(base_prompt);
+  return -1;
 }
 
 static const dag_step_t *dag_find_step(const dag_t *wf, const char *id) {
@@ -807,7 +1056,7 @@ static int dag_run_step(const agent_config_t *conf, const char *root_real, const
   if (st->type == DAG_STEP_TOOL)
     return dag_run_tool_step(conf, root_real, dag_name, st, map, map_n, prev_io);
   if (st->type == DAG_STEP_LLM)
-    return dag_run_llm_step(conf, dag_name, st, map, map_n, prev_io);
+    return dag_run_llm_step(conf, root_real, dag_name, st, map, map_n, prev_io);
   if (st->type == DAG_STEP_LOOP) {
     for (iter = 0; iter < st->max_iters; iter++) {
       for (i = 0; i < st->over_count; i++) {

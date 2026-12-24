@@ -502,42 +502,174 @@ static int buf_append_json_str(char **buf, size_t *len, size_t *cap, const char 
   return buf_append(buf, len, cap, "\"");
 }
 
-char *capability_matrix_tools_json(const capability_matrix_t *m) {
+/* 大小写不敏感子串匹配（支持定长 needle，兼容 UTF-8 多字节词片）。 */
+static int cap_ci_contains(const char *hay, const char *needle, size_t nlen) {
+  size_t hlen, i, j;
+  if (!hay || !needle || nlen == 0) return 0;
+  hlen = strlen(hay);
+  if (hlen < nlen) return 0;
+  for (i = 0; i + nlen <= hlen; i++) {
+    for (j = 0; j < nlen; j++) {
+      unsigned char a = (unsigned char)hay[i + j];
+      unsigned char b = (unsigned char)needle[j];
+      if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
+      if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
+      if (a != b) break;
+    }
+    if (j == nlen) return 1;
+  }
+  return 0;
+}
+
+/*
+ * 按 query_hint 对单条能力行计算相关性分数（供弱模型 max_tools_per_turn Top-K 预筛）：
+ * - 提取 ASCII 词（长度>=2）与 UTF-8 多字节字符（如中文单字/双字）作为匹配项；
+ * - 命中 name +8，命中 tags/when +4，命中 description +2；基础只读导航能力保底 +1。
+ */
+static int cap_score_row_for_query(const cap_row_t *r, const char *query) {
+  int score = 0;
+  const unsigned char *p;
+  if (!r || !r->name) return 0;
+  if (r->builtin_id == CAP_BUILTIN_READ_FILE || r->builtin_id == CAP_BUILTIN_LIST_DIR ||
+      r->builtin_id == CAP_BUILTIN_GLOB || r->builtin_id == CAP_BUILTIN_GREP)
+    score += 1;
+  if (!query || !query[0]) return score;
+
+  p = (const unsigned char *)query;
+  while (*p) {
+    if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+        *p == '_') {
+      const char *start = (const char *)p;
+      size_t len = 0;
+      while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+             *p == '_') {
+        p++;
+        len++;
+      }
+      if (len >= 2) {
+        if (cap_ci_contains(r->name, start, len)) score += 8;
+        if (cap_ci_contains(r->tags, start, len)) score += 4;
+        if (cap_ci_contains(r->when, start, len)) score += 4;
+        if (cap_ci_contains(r->description, start, len)) score += 2;
+      }
+    } else if (*p >= 0xE0 && p[1] && p[2]) {
+      /* 3 字节 UTF-8（主要为中文）：按双字词与单字匹配 name/when/tags/description。 */
+      const char *ch = (const char *)p;
+      if (p[3] >= 0xE0 && p[4] && p[5]) {
+        if (cap_ci_contains(r->when, ch, 6) || cap_ci_contains(r->tags, ch, 6)) score += 6;
+        if (cap_ci_contains(r->description, ch, 6)) score += 4;
+      }
+      if (cap_ci_contains(r->when, ch, 3) || cap_ci_contains(r->tags, ch, 3)) score += 2;
+      if (cap_ci_contains(r->description, ch, 3)) score += 1;
+      p += 3;
+    } else {
+      p++;
+    }
+  }
+  return score;
+}
+
+typedef struct {
+  int idx;
+  int score;
+} cap_ranked_t;
+
+static int cap_cmp_ranked(const void *a, const void *b) {
+  const cap_ranked_t *ra = (const cap_ranked_t *)a;
+  const cap_ranked_t *rb = (const cap_ranked_t *)b;
+  if (rb->score != ra->score) return rb->score - ra->score;
+  return ra->idx - rb->idx;
+}
+
+/* 按 Model Driver 与任务相关性构造 OpenAI tools JSON：
+ * - drv->max_tools_per_turn > 0 且存在 query_hint 时做 Top-K 相关性预筛，避免机械截断漏掉关键工具；
+ * - drv->tool_mode == "compact" 时截断过长 description，节省小上下文窗口。
+ */
+char *capability_matrix_tools_json_for_task(const capability_matrix_t *m,
+                                            const model_driver_t *drv,
+                                            const char *query_hint) {
   char *buf = NULL;
   size_t len = 0, cap = 0;
   int i, first = 1;
+  int max_tools = (drv && drv->max_tools_per_turn > 0) ? drv->max_tools_per_turn : 0;
+  int compact = (drv && drv->tool_mode && strcmp(drv->tool_mode, "compact") == 0) ? 1 : 0;
+  cap_ranked_t *ranked = NULL;
+  int n_en = 0;
+  int emit_n;
+
   if (buf_append(&buf, &len, &cap, "[") != 0) {
     free(buf);
     return NULL;
   }
-  if (m) {
+  if (m && m->count > 0) {
+    ranked = calloc((size_t)m->count, sizeof(cap_ranked_t));
+    if (!ranked) {
+      free(buf);
+      return NULL;
+    }
     for (i = 0; i < m->count; i++) {
-      const cap_row_t *r = &m->rows[i];
-      if (!r->enabled || !r->name) continue;
+      if (!m->rows[i].enabled || !m->rows[i].name) continue;
+      ranked[n_en].idx = i;
+      ranked[n_en].score =
+          (max_tools > 0 && query_hint && query_hint[0])
+              ? cap_score_row_for_query(&m->rows[i], query_hint)
+              : 0;
+      n_en++;
+    }
+    if (max_tools > 0 && query_hint && query_hint[0] && n_en > max_tools) {
+      qsort(ranked, (size_t)n_en, sizeof(cap_ranked_t), cap_cmp_ranked);
+    }
+    emit_n = (max_tools > 0 && n_en > max_tools) ? max_tools : n_en;
+
+    for (i = 0; i < emit_n; i++) {
+      const cap_row_t *r = &m->rows[ranked[i].idx];
+      char short_desc[140];
+      const char *desc;
       if (!first && buf_append(&buf, &len, &cap, ",") != 0) {
+        free(ranked);
         free(buf);
         return NULL;
       }
       first = 0;
+      desc = r->description ? r->description : "";
+      if (compact && strlen(desc) > 120) {
+        size_t n = 120;
+        while (n > 0 && ((unsigned char)desc[n] & 0xC0) == 0x80) n--;
+        if (n >= sizeof(short_desc) - 4) n = sizeof(short_desc) - 4;
+        memcpy(short_desc, desc, n);
+        memcpy(short_desc + n, "...", 4);
+        desc = short_desc;
+      }
       if (buf_append(&buf, &len, &cap, "{\"type\":\"function\",\"function\":{\"name\":") != 0 ||
           buf_append_json_str(&buf, &len, &cap, r->name) != 0 ||
           buf_append(&buf, &len, &cap, ",\"description\":") != 0 ||
-          buf_append_json_str(&buf, &len, &cap, r->description ? r->description : "") != 0 ||
+          buf_append_json_str(&buf, &len, &cap, desc) != 0 ||
           buf_append(&buf, &len, &cap, ",\"parameters\":") != 0 ||
           buf_append(&buf, &len, &cap,
                      r->parameters_json && r->parameters_json[0] ? r->parameters_json : DEFAULT_PARAMS) !=
               0 ||
           buf_append(&buf, &len, &cap, "}}") != 0) {
+        free(ranked);
         free(buf);
         return NULL;
       }
     }
+    free(ranked);
   }
   if (buf_append(&buf, &len, &cap, "]") != 0) {
     free(buf);
     return NULL;
   }
   return buf;
+}
+
+char *capability_matrix_tools_json_for_driver(const capability_matrix_t *m,
+                                              const model_driver_t *drv) {
+  return capability_matrix_tools_json_for_task(m, drv, NULL);
+}
+
+char *capability_matrix_tools_json(const capability_matrix_t *m) {
+  return capability_matrix_tools_json_for_task(m, NULL, NULL);
 }
 
 static const char *src_label(cap_source_t s) {

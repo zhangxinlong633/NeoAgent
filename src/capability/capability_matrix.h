@@ -85,6 +85,15 @@ const cap_row_t *capability_matrix_find(const capability_matrix_t *m, const char
 /* Heap JSON array of OpenAI tool objects for enabled rows; caller frees. */
 char *capability_matrix_tools_json(const capability_matrix_t *m);
 
+/* 按 Model Driver 约束生成 tools JSON（支持 max_tools_per_turn 截断与 compact 描述精简）。 */
+char *capability_matrix_tools_json_for_driver(const capability_matrix_t *m,
+                                              const model_driver_t *drv);
+
+/* 按 Model Driver 与当前任务 query_hint 做相关性 Top-K 能力预筛后生成 tools JSON。 */
+char *capability_matrix_tools_json_for_task(const capability_matrix_t *m,
+                                            const model_driver_t *drv,
+                                            const char *query_hint);
+
 /* Human/model listing of enabled capabilities; caller frees. */
 char *capability_matrix_prompt_listing(const capability_matrix_t *m);
 

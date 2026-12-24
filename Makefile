@@ -13,7 +13,7 @@ NEO_SHARE ?= $(PREFIX)/share/neo
 INSTALL ?= install
 INCLUDES = -Isrc/core -Isrc/llm -Isrc/capability -Isrc/dag -Isrc/memory -Isrc/vendor
 CFLAGS  = -O2 -Wall -Wextra $(INCLUDES)
-LDFLAGS = -lm -lz
+LDFLAGS = -lm -lz -lcurl
 BENCH_PYTHON ?= $(shell command -v python3.14 2>/dev/null || command -v python3)
 # τ²-bench 需在其自带 virtualenv 中运行（安装步骤见 tests/README.md）。
 TAU2_PYTHON ?= $(HOME)/.cache/neo-benchmarks/tau2-bench/.venv/bin/python
@@ -27,6 +27,9 @@ SRC = \
 	src/core/neo_md_term.c \
 	src/core/neo_session.c \
 	src/core/neo_events.c \
+	src/core/neo_telemetry.c \
+	src/core/neo_bench.c \
+	src/core/neo_govern.c \
 	src/llm/llm.c \
 	src/capability/agent_tools.c \
 	src/capability/doc_read.c \
@@ -41,7 +44,6 @@ SRC = \
 	src/memory/neo_embed.c \
 	src/memory/neo_memory.c \
 	src/vendor/yyjson.c \
-	src/vendor/BearHttpsClientOne.c \
 	src/vendor/md4c.c
 
 OBJ = $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRC))
@@ -95,11 +97,13 @@ clean:
 		tests/test_neo_memory \
 		tests/test_neo_md_term \
 		tests/test_neo_session \
-		tests/test_config_roles
+		tests/test_config_roles \
+		tests/test_multi_model \
+		tests/test_telemetry_bench
 
 # Shared flags for test binaries that compile vendor code from source.
 TEST_CFLAGS = $(CFLAGS) -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-sign-compare
-TEST_VENDOR = src/vendor/yyjson.c src/vendor/BearHttpsClientOne.c
+TEST_VENDOR = src/vendor/yyjson.c
 TEST_HTTP = src/core/neo_http.c
 
 TEST_PARSE_CMD = tests/test_parse_commands
@@ -123,7 +127,7 @@ $(TEST_PARSE_DAG): tests/test_parse_dags.c src/core/config.c src/capability/capa
 
 TEST_DAG_SRCS = src/dag/dag.c src/dag/dag_dir.c src/capability/agent_tools.c \
 	src/capability/doc_read.c \
-	src/capability/command_tools.c src/core/config.c src/core/neo_events.c $(TEST_HTTP) src/llm/llm.c \
+	src/capability/command_tools.c src/core/config.c src/core/neo_events.c src/core/neo_telemetry.c src/core/neo_govern.c $(TEST_HTTP) src/llm/llm.c \
 	src/capability/capability_matrix.c src/capability/capability_dir.c src/capability/mcp_stdio.c \
 	src/capability/tool_guard.c \
 	src/memory/neo_memory.c src/memory/neo_embed.c \
@@ -197,7 +201,22 @@ $(TEST_CONFIG_ROLES): tests/test_config_roles.c src/core/config.c src/capability
 	$(CC) $(TEST_CFLAGS) -o $@ tests/test_config_roles.c src/core/config.c \
 		src/capability/capability_dir.c src/capability/command_tools.c src/dag/dag_dir.c src/vendor/yyjson.c
 
-test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TEST_DAG_TMPL) $(TEST_DAG_DAG) $(TEST_DAG_ON_FAIL) $(TEST_DAG_GOVERN) $(TEST_PLAN) $(TEST_CAP_MATRIX) $(TEST_NEO_EVENTS) $(TEST_TOOL_GUARD) $(TEST_NEO_EMBED) $(TEST_NEO_MEMORY) $(TEST_NEO_MD) $(TEST_NEO_SESSION) $(TEST_CONFIG_ROLES) neo
+TEST_MULTI_MODEL = tests/test_multi_model
+$(TEST_MULTI_MODEL): tests/test_multi_model.c src/core/config.c src/capability/capability_matrix.c \
+		src/capability/capability_dir.c src/capability/command_tools.c src/capability/mcp_stdio.c \
+		src/dag/dag_dir.c src/core/config.h src/vendor/yyjson.c
+	$(CC) $(TEST_CFLAGS) -o $@ tests/test_multi_model.c src/core/config.c src/capability/capability_matrix.c \
+		src/capability/capability_dir.c src/capability/command_tools.c src/capability/mcp_stdio.c \
+		src/dag/dag_dir.c src/vendor/yyjson.c
+
+TEST_TELEMETRY_BENCH = tests/test_telemetry_bench
+$(TEST_TELEMETRY_BENCH): tests/test_telemetry_bench.c src/core/neo_telemetry.c src/core/neo_events.c src/core/config.c \
+		src/capability/capability_dir.c src/capability/command_tools.c src/dag/dag_dir.c \
+		src/core/config.h src/core/neo_telemetry.h src/vendor/yyjson.c
+	$(CC) $(TEST_CFLAGS) -o $@ tests/test_telemetry_bench.c src/core/neo_telemetry.c src/core/neo_events.c src/core/config.c \
+		src/capability/capability_dir.c src/capability/command_tools.c src/dag/dag_dir.c src/vendor/yyjson.c
+
+test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TEST_DAG_TMPL) $(TEST_DAG_DAG) $(TEST_DAG_ON_FAIL) $(TEST_DAG_GOVERN) $(TEST_PLAN) $(TEST_CAP_MATRIX) $(TEST_NEO_EVENTS) $(TEST_TOOL_GUARD) $(TEST_NEO_EMBED) $(TEST_NEO_MEMORY) $(TEST_NEO_MD) $(TEST_NEO_SESSION) $(TEST_CONFIG_ROLES) $(TEST_MULTI_MODEL) $(TEST_TELEMETRY_BENCH) neo
 	./$(TEST_PARSE_CMD)
 	./$(TEST_CMD_EXEC)
 	./$(TEST_PARSE_DAG)
@@ -214,12 +233,17 @@ test: $(TEST_PARSE_CMD) $(TEST_CMD_EXEC) $(TEST_PARSE_DAG) $(TEST_DAG_LOOP) $(TE
 	./$(TEST_NEO_MD)
 	./$(TEST_NEO_SESSION)
 	./$(TEST_CONFIG_ROLES)
+	./$(TEST_MULTI_MODEL)
+	./$(TEST_TELEMETRY_BENCH)
 	./tests/cli_capability_matrix.sh
 	./tests/test_shell_help.sh
 	python3 tests/test_plan_repair.py
 	python3 tests/test_project_store.py
 	python3 tests/test_tool_hist_compact.py
 	python3 tests/test_session_tool_digest.py
+	python3 tests/test_dag_multi_model.py
+	python3 tests/test_bench_and_failover.py
+	python3 tests/test_govern_release.py
 
 test-cli: neo
 	./tests/cli_capability_matrix.sh

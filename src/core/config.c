@@ -72,6 +72,39 @@ static int tool_command_name_reserved(const char *name) {
                   strcmp(name, "memory_add") == 0);
 }
 
+static void free_model_fields(model_config_t *m) {
+  if (!m) return;
+  free(m->alias);
+  free(m->provider);
+  free(m->base_url);
+  free(m->name);
+  free(m->api_key);
+  free(m->driver.prompt_style);
+  free(m->driver.tool_mode);
+  free(m->driver.edit_mode);
+  memset(m, 0, sizeof(*m));
+  m->tier = -1;
+}
+
+static int clone_model_fields(model_config_t *dst, const model_config_t *src) {
+  if (!dst || !src) return -1;
+  free_model_fields(dst);
+  dst->alias = src->alias ? dup_str(src->alias) : NULL;
+  dst->provider = src->provider ? dup_str(src->provider) : NULL;
+  dst->base_url = src->base_url ? dup_str(src->base_url) : NULL;
+  dst->name = src->name ? dup_str(src->name) : NULL;
+  dst->api_key = src->api_key ? dup_str(src->api_key) : NULL;
+  dst->max_tokens = src->max_tokens;
+  dst->temperature = src->temperature;
+  dst->tier = src->tier;
+  dst->driver.prompt_style = src->driver.prompt_style ? dup_str(src->driver.prompt_style) : NULL;
+  dst->driver.tool_mode = src->driver.tool_mode ? dup_str(src->driver.tool_mode) : NULL;
+  dst->driver.edit_mode = src->driver.edit_mode ? dup_str(src->driver.edit_mode) : NULL;
+  dst->driver.max_tools_per_turn = src->driver.max_tools_per_turn;
+  dst->driver.context_chars = src->driver.context_chars;
+  return 0;
+}
+
 static void free_dags(dag_t *wfs, int n) {
   int i, j, k;
   if (!wfs) return;
@@ -90,6 +123,11 @@ static void free_dags(dag_t *wfs, int n) {
         free(s->tool);
         free(s->args_json);
         free(s->prompt);
+        free(s->model);
+        free(s->role);
+        free(s->escalate_to);
+        free_path_list(s->validate_contains, s->validate_contains_count);
+        free(s->validate_tool);
         if (s->over_ids) {
           for (k = 0; k < s->over_count; k++) free(s->over_ids[k]);
           free(s->over_ids);
@@ -263,8 +301,8 @@ static int validate_dags(agent_config_t *c) {
           }
         }
       }
-      if (s->retry_max > 0 && s->type != DAG_STEP_TOOL) {
-        fprintf(stderr, "neo: DAG '%s' step '%s': retry only allowed on type tool\n",
+      if (s->retry_max > 0 && s->type != DAG_STEP_TOOL && s->type != DAG_STEP_LLM) {
+        fprintf(stderr, "neo: DAG '%s' step '%s': retry only allowed on type tool or llm\n",
                 wf->name, s->id);
         return -1;
       }
@@ -278,6 +316,141 @@ static int validate_dags(agent_config_t *c) {
                 wf->name, s->id);
         return -1;
       }
+      /* 节点级模型路由、角色、门槛与校验门禁仅适用于 type: llm。 */
+      if (s->type != DAG_STEP_LLM &&
+          ((s->model && s->model[0]) || (s->role && s->role[0]) || s->min_tier >= 0 ||
+           (s->escalate_to && s->escalate_to[0]) || s->validate_json ||
+           s->validate_contains_count > 0 || (s->validate_tool && s->validate_tool[0]))) {
+        fprintf(stderr,
+                "neo: DAG '%s' step '%s': model/role/min_tier/escalate_to/validate only allowed on type llm\n",
+                wf->name, s->id);
+        return -1;
+      }
+      if (s->min_tier < -1 || s->min_tier > 4) {
+        fprintf(stderr, "neo: DAG '%s' step '%s': min_tier out of range 0..4\n", wf->name, s->id);
+        return -1;
+      }
+      if (s->model && s->model[0] && !config_find_model(c, s->model)) {
+        fprintf(stderr, "neo: DAG '%s' step '%s': unknown model alias '%s'\n",
+                wf->name, s->id, s->model);
+        return -1;
+      }
+      if (s->escalate_to && s->escalate_to[0] && !config_find_model(c, s->escalate_to)) {
+        fprintf(stderr, "neo: DAG '%s' step '%s': unknown escalate_to alias '%s'\n",
+                wf->name, s->id, s->escalate_to);
+        return -1;
+      }
+      if (s->role && s->role[0] && !config_find_role(c, s->role)) {
+        fprintf(stderr, "neo: DAG '%s' step '%s': unknown role '%s'\n", wf->name, s->id, s->role);
+        return -1;
+      }
+    }
+  }
+  return 0;
+}
+
+int config_validate_one_dag(const agent_config_t *c, const dag_t *wf) {
+  int j, k, m;
+  if (!c || !wf) return -1;
+  if (!wf->name || !wf->name[0]) {
+    fprintf(stderr, "neo: dag: empty name\n");
+    return -1;
+  }
+  for (j = 0; j < wf->step_count; j++) {
+    const dag_step_t *s = &wf->steps[j];
+    if (!s->id || !s->id[0]) {
+      fprintf(stderr, "neo: DAG '%s' step %d: empty id\n", wf->name, j);
+      return -1;
+    }
+    for (k = 0; k < j; k++) {
+      if (wf->steps[k].id && strcmp(wf->steps[k].id, s->id) == 0) {
+        fprintf(stderr, "neo: DAG '%s': duplicate step id '%s'\n", wf->name, s->id);
+        return -1;
+      }
+    }
+    for (k = 0; k < s->depends_count; k++) {
+      if (!s->depends_on[k] || !dag_id_exists(wf, s->depends_on[k])) {
+        fprintf(stderr, "neo: DAG '%s' step '%s': unknown depends_on '%s'\n",
+                wf->name, s->id, s->depends_on[k] ? s->depends_on[k] : "?");
+        return -1;
+      }
+      if (strcmp(s->depends_on[k], s->id) == 0) {
+        fprintf(stderr, "neo: DAG '%s' step '%s': depends_on self\n", wf->name, s->id);
+        return -1;
+      }
+    }
+    if (s->type == DAG_STEP_TOOL && (!s->tool || !s->tool[0])) {
+      fprintf(stderr, "neo: DAG '%s' step '%s': tool required\n", wf->name, s->id);
+      return -1;
+    }
+    if (s->type == DAG_STEP_LLM && (!s->prompt || !s->prompt[0])) {
+      fprintf(stderr, "neo: DAG '%s' step '%s': prompt required\n", wf->name, s->id);
+      return -1;
+    }
+    if (s->type == DAG_STEP_LOOP) {
+      if (s->max_iters < 1 || s->over_count < 1) {
+        fprintf(stderr, "neo: DAG '%s' step '%s': invalid loop max/over\n", wf->name, s->id);
+        return -1;
+      }
+      for (k = 0; k < s->over_count; k++) {
+        int found = 0;
+        if (!s->over_ids[k] || strcmp(s->over_ids[k], s->id) == 0) return -1;
+        for (m = 0; m < wf->step_count; m++) {
+          if (wf->steps[m].id && strcmp(wf->steps[m].id, s->over_ids[k]) == 0 &&
+              wf->steps[m].type != DAG_STEP_LOOP) {
+            found = 1;
+            break;
+          }
+        }
+        if (!found) {
+          fprintf(stderr, "neo: DAG '%s' step '%s': unknown/loop over id '%s'\n",
+                  wf->name, s->id, s->over_ids[k]);
+          return -1;
+        }
+      }
+    }
+    if (s->type == DAG_STEP_ROUTE) {
+      if (!s->route_on || !s->route_on[0]) return -1;
+      if (s->route_case_count > 0) {
+        int defaults = 0;
+        for (k = 0; k < s->route_case_count; k++) {
+          int t;
+          if (!s->route_cases[k].match || !s->route_cases[k].match[0]) defaults++;
+          for (t = 0; t < s->route_cases[k].then_count; t++) {
+            if (!dag_id_exists(wf, s->route_cases[k].then_ids[t])) return -1;
+          }
+        }
+        if (defaults > 1) return -1;
+      } else {
+        if (s->route_then_count < 1 && s->route_else_count < 1) return -1;
+        for (k = 0; k < s->route_then_count; k++)
+          if (!dag_id_exists(wf, s->route_then[k])) return -1;
+        for (k = 0; k < s->route_else_count; k++)
+          if (!dag_id_exists(wf, s->route_else[k])) return -1;
+      }
+    }
+    if (s->retry_max > 0 && s->type != DAG_STEP_TOOL && s->type != DAG_STEP_LLM) return -1;
+    if (s->timeout_sec != 0 && s->type != DAG_STEP_TOOL) return -1;
+    if (s->timeout_sec < 0 || s->timeout_sec > 600) return -1;
+    if (s->type != DAG_STEP_LLM &&
+        ((s->model && s->model[0]) || (s->role && s->role[0]) || s->min_tier >= 0 ||
+         (s->escalate_to && s->escalate_to[0]) || s->validate_json ||
+         s->validate_contains_count > 0 || (s->validate_tool && s->validate_tool[0])))
+      return -1;
+    if (s->min_tier < -1 || s->min_tier > 4) return -1;
+    if (s->model && s->model[0] && !config_find_model(c, s->model)) {
+      fprintf(stderr, "neo: DAG '%s' step '%s': unknown model alias '%s'\n",
+              wf->name, s->id, s->model);
+      return -1;
+    }
+    if (s->escalate_to && s->escalate_to[0] && !config_find_model(c, s->escalate_to)) {
+      fprintf(stderr, "neo: DAG '%s' step '%s': unknown escalate_to alias '%s'\n",
+              wf->name, s->id, s->escalate_to);
+      return -1;
+    }
+    if (s->role && s->role[0] && !config_find_role(c, s->role)) {
+      fprintf(stderr, "neo: DAG '%s' step '%s': unknown role '%s'\n", wf->name, s->id, s->role);
+      return -1;
     }
   }
   return 0;
@@ -386,6 +559,7 @@ static int validate_tool_commands(agent_config_t *c) {
 
 void config_init(agent_config_t *c) {
   memset(c, 0, sizeof(*c));
+  c->model.tier = -1;
   c->soul.max_chars = 8000;
   c->rules.max_chars_per_file = 8000;
   c->memory.max_chars = 4000;
@@ -408,14 +582,25 @@ void config_init(agent_config_t *c) {
   c->dag_runtime.approve = 0;
   c->dag_runtime.resume = 0;
   c->dag_runtime.record_dir = NULL;
+  c->telemetry.enabled = 1;
+  c->telemetry.path = NULL;
+  c->telemetry.ttl_sec = 3600;
+  c->telemetry.probe_interval_sec = 0;
+  c->telemetry.ewma_alpha = 0.25;
+  c->telemetry.hysteresis = 4.0;
 }
 
 void config_free(agent_config_t *c) {
-  free(c->model.provider);
-  free(c->model.base_url);
-  free(c->model.name);
-  free(c->model.api_key);
-  c->model.provider = c->model.base_url = c->model.name = c->model.api_key = NULL;
+  free_model_fields(&c->model);
+  free(c->default_model);
+  c->default_model = NULL;
+  if (c->models) {
+    int i;
+    for (i = 0; i < c->model_count; i++) free_model_fields(&c->models[i]);
+    free(c->models);
+    c->models = NULL;
+    c->model_count = 0;
+  }
   free_path_list(c->bootstrap.paths, c->bootstrap.path_count);
   c->bootstrap.paths = NULL;
   c->bootstrap.path_count = 0;
@@ -436,6 +621,8 @@ void config_free(agent_config_t *c) {
   c->dag_directory = NULL;
   free(c->dag_runtime.record_dir);
   c->dag_runtime.record_dir = NULL;
+  free(c->telemetry.path);
+  c->telemetry.path = NULL;
   free(c->tools.http_allow_hosts);
   c->tools.http_allow_hosts = NULL;
   free_tool_commands(c->tools.commands, c->tools.command_count);
@@ -452,6 +639,7 @@ void config_free(agent_config_t *c) {
     for (i = 0; i < c->role_count; i++) {
       free(c->roles[i].name);
       free(c->roles[i].description);
+      free(c->roles[i].model);
       free(c->roles[i].prompt);
     }
     free(c->roles);
@@ -565,21 +753,159 @@ static void cfg_set_str(char **dst, yyjson_val *obj, const char *key) {
   *dst = s;
 }
 
-static int fill_model(agent_config_t *c, yyjson_val *obj) {
+/* 解析模型交互驱动 driver{}；仅校验合法枚举值，不硬编码具体模型名。 */
+static int fill_model_driver(model_driver_t *d, yyjson_val *obj, const char *ctx) {
   yyjson_val *v;
   if (!yyjson_is_obj(obj)) {
-    fprintf(stderr, "neo: config error at /model: expected object\n");
+    fprintf(stderr, "neo: config error at %s/driver: expected object\n", ctx);
     return -1;
   }
-  cfg_set_str(&c->model.provider, obj, "provider");
-  cfg_set_str(&c->model.base_url, obj, "base_url");
-  cfg_set_str(&c->model.name, obj, "name");
-  cfg_set_str(&c->model.api_key, obj, "api_key");
-  v = yyjson_obj_get(obj, "max_tokens");
-  if (yyjson_is_int(v) || yyjson_is_uint(v)) c->model.max_tokens = (int)yyjson_get_sint(v);
-  v = yyjson_obj_get(obj, "temperature");
-  if (yyjson_is_num(v)) c->model.temperature = yyjson_get_real(v);
+  cfg_set_str(&d->prompt_style, obj, "prompt_style");
+  if (d->prompt_style && d->prompt_style[0] &&
+      strcmp(d->prompt_style, "default") != 0 && strcmp(d->prompt_style, "concise") != 0 &&
+      strcmp(d->prompt_style, "scaffolded") != 0) {
+    fprintf(stderr, "neo: config error at %s/driver/prompt_style: invalid '%s'\n", ctx,
+            d->prompt_style);
+    return -1;
+  }
+  cfg_set_str(&d->tool_mode, obj, "tool_mode");
+  if (d->tool_mode && d->tool_mode[0] &&
+      strcmp(d->tool_mode, "native") != 0 && strcmp(d->tool_mode, "compact") != 0) {
+    fprintf(stderr, "neo: config error at %s/driver/tool_mode: invalid '%s'\n", ctx, d->tool_mode);
+    return -1;
+  }
+  cfg_set_str(&d->edit_mode, obj, "edit_mode");
+  if (d->edit_mode && d->edit_mode[0] &&
+      strcmp(d->edit_mode, "default") != 0 && strcmp(d->edit_mode, "patch") != 0 &&
+      strcmp(d->edit_mode, "edit_file") != 0 && strcmp(d->edit_mode, "block") != 0) {
+    fprintf(stderr, "neo: config error at %s/driver/edit_mode: invalid '%s'\n", ctx, d->edit_mode);
+    return -1;
+  }
+  v = yyjson_obj_get(obj, "max_tools_per_turn");
+  if (yyjson_is_int(v) || yyjson_is_uint(v)) {
+    int n = (int)yyjson_get_sint(v);
+    if (n < 0) {
+      fprintf(stderr, "neo: config error at %s/driver/max_tools_per_turn: must be >= 0\n", ctx);
+      return -1;
+    }
+    d->max_tools_per_turn = n;
+  }
+  v = yyjson_obj_get(obj, "context_chars");
+  if (yyjson_is_int(v) || yyjson_is_uint(v)) {
+    int n = (int)yyjson_get_sint(v);
+    if (n < 0) {
+      fprintf(stderr, "neo: config error at %s/driver/context_chars: must be >= 0\n", ctx);
+      return -1;
+    }
+    d->context_chars = n;
+  }
   return 0;
+}
+
+static int fill_model_entry(model_config_t *m, yyjson_val *obj, const char *ctx) {
+  yyjson_val *v, *drv;
+  if (!yyjson_is_obj(obj)) {
+    fprintf(stderr, "neo: config error at %s: expected object\n", ctx);
+    return -1;
+  }
+  cfg_set_str(&m->provider, obj, "provider");
+  cfg_set_str(&m->base_url, obj, "base_url");
+  cfg_set_str(&m->name, obj, "name");
+  cfg_set_str(&m->api_key, obj, "api_key");
+  v = yyjson_obj_get(obj, "max_tokens");
+  if (yyjson_is_int(v) || yyjson_is_uint(v)) m->max_tokens = (int)yyjson_get_sint(v);
+  v = yyjson_obj_get(obj, "temperature");
+  if (yyjson_is_num(v)) m->temperature = yyjson_get_num(v);
+  v = yyjson_obj_get(obj, "tier");
+  if (yyjson_is_int(v) || yyjson_is_uint(v)) {
+    int t = (int)yyjson_get_sint(v);
+    if (t < 0 || t > 4) {
+      fprintf(stderr, "neo: config error at %s/tier: must be 0..4\n", ctx);
+      return -1;
+    }
+    m->tier = t;
+  }
+  drv = yyjson_obj_get(obj, "driver");
+  if (drv && fill_model_driver(&m->driver, drv, ctx) != 0) return -1;
+  return 0;
+}
+
+static int fill_model(agent_config_t *c, yyjson_val *obj) {
+  return fill_model_entry(&c->model, obj, "/model");
+}
+
+static int role_id_ok(const char *id);
+
+/* 解析顶层 models{ alias: { base_url, name, api_key?, tier?, driver? } } 多模型池。 */
+static int fill_models(agent_config_t *c, yyjson_val *obj) {
+  size_t idx, max;
+  yyjson_val *key, *val;
+  model_config_t *arr = NULL;
+  int n = 0, cap = 0;
+
+  if (!yyjson_is_obj(obj)) {
+    fprintf(stderr, "neo: config error at /models: expected object\n");
+    return -1;
+  }
+  yyjson_obj_foreach(obj, idx, max, key, val) {
+    const char *alias;
+    char ctx[96];
+    model_config_t *slot;
+    int j;
+    if (!yyjson_is_str(key)) {
+      fprintf(stderr, "neo: config error at /models: key must be string\n");
+      goto fail;
+    }
+    alias = yyjson_get_str(key);
+    if (!role_id_ok(alias)) {
+      fprintf(stderr, "neo: config error at /models: invalid alias '%s' (use [A-Za-z0-9_-], max 64)\n",
+              alias ? alias : "");
+      goto fail;
+    }
+    for (j = 0; j < n; j++) {
+      if (arr[j].alias && strcmp(arr[j].alias, alias) == 0) {
+        fprintf(stderr, "neo: config error at /models: duplicate '%s'\n", alias);
+        goto fail;
+      }
+    }
+    if (n >= cap) {
+      int ncap = cap ? cap * 2 : 4;
+      model_config_t *grown = realloc(arr, (size_t)ncap * sizeof(model_config_t));
+      if (!grown) goto fail;
+      arr = grown;
+      cap = ncap;
+    }
+    slot = &arr[n];
+    memset(slot, 0, sizeof(*slot));
+    slot->max_tokens = 4096;
+    slot->temperature = 0.7;
+    slot->tier = -1;
+    slot->alias = dup_str(alias);
+    snprintf(ctx, sizeof(ctx), "/models/%s", alias);
+    if (!slot->alias || fill_model_entry(slot, val, ctx) != 0) {
+      free_model_fields(slot);
+      goto fail;
+    }
+    if (!slot->name || !slot->name[0]) {
+      fprintf(stderr, "neo: config error at /models/%s: name required\n", alias);
+      free_model_fields(slot);
+      goto fail;
+    }
+    if (!slot->base_url) slot->base_url = dup_str("http://127.0.0.1:11434/v1");
+    if (!slot->provider) slot->provider = dup_str("ollama");
+    if (slot->max_tokens <= 0) slot->max_tokens = 4096;
+    n++;
+  }
+  c->models = arr;
+  c->model_count = n;
+  return 0;
+fail:
+  if (arr) {
+    int k;
+    for (k = 0; k < n; k++) free_model_fields(&arr[k]);
+    free(arr);
+  }
+  return -1;
 }
 
 static int fill_memory(agent_config_t *c, yyjson_val *obj) {
@@ -732,10 +1058,23 @@ static int fill_roles(agent_config_t *c, yyjson_val *obj) {
     slot->prompt = strdup(yyjson_get_str(vp));
     vd = yyjson_obj_get(val, "description");
     if (yyjson_is_str(vd)) slot->description = strdup(yyjson_get_str(vd));
+    {
+      yyjson_val *vm = yyjson_obj_get(val, "model");
+      if (vm && !yyjson_is_str(vm)) {
+        fprintf(stderr, "neo: config error at /roles/%s/model: expected string\n", name);
+        free(slot->name);
+        free(slot->prompt);
+        free(slot->description);
+        goto fail;
+      }
+      if (yyjson_is_str(vm) && yyjson_get_str(vm)[0])
+        slot->model = strdup(yyjson_get_str(vm));
+    }
     if (!slot->name || !slot->prompt || (yyjson_is_str(vd) && !slot->description)) {
       free(slot->name);
       free(slot->prompt);
       free(slot->description);
+      free(slot->model);
       goto fail;
     }
     n++;
@@ -749,6 +1088,7 @@ fail:
     for (k = 0; k < n; k++) {
       free(arr[k].name);
       free(arr[k].description);
+      free(arr[k].model);
       free(arr[k].prompt);
     }
     free(arr);
@@ -763,6 +1103,85 @@ const neo_role_t *config_find_role(const agent_config_t *c, const char *name) {
     if (c->roles[i].name && strcmp(c->roles[i].name, name) == 0) return &c->roles[i];
   }
   return NULL;
+}
+
+const model_config_t *config_find_model(const agent_config_t *c, const char *alias) {
+  int i;
+  if (!c || !alias || !alias[0]) return NULL;
+  for (i = 0; i < c->model_count; i++) {
+    if (c->models[i].alias && strcmp(c->models[i].alias, alias) == 0) return &c->models[i];
+  }
+  return NULL;
+}
+
+/*
+ * 按能力档位 min_tier 从模型池挑选达标模型：
+ * 1) 若 prefer_alias 存在且 tier >= min_tier，优先选用；
+ * 2) 否则在所有 tier >= min_tier 的模型里选 tier 最低者（够用即可，控制成本）。
+ */
+const model_config_t *config_find_model_by_tier(const agent_config_t *c, int min_tier,
+                                                const char *prefer_alias) {
+  int i;
+  const model_config_t *best = NULL;
+  if (!c || min_tier < 0) return NULL;
+  if (prefer_alias && prefer_alias[0]) {
+    const model_config_t *pref = config_find_model(c, prefer_alias);
+    if (pref && pref->tier >= min_tier) return pref;
+  }
+  for (i = 0; i < c->model_count; i++) {
+    const model_config_t *m = &c->models[i];
+    if (m->tier < min_tier) continue;
+    if (!best || m->tier < best->tier) best = m;
+  }
+  return best;
+}
+
+int config_apply_model_override(agent_config_t *c, const char *name_or_alias) {
+  const model_config_t *found;
+  if (!c || !name_or_alias || !name_or_alias[0]) return -1;
+  found = config_find_model(c, name_or_alias);
+  if (found) return clone_model_fields(&c->model, found);
+  free(c->model.name);
+  c->model.name = dup_str(name_or_alias);
+  return c->model.name ? 0 : -1;
+}
+
+void config_view_with_model(agent_config_t *dst_view, const agent_config_t *src,
+                            const model_config_t *m) {
+  if (!dst_view || !src) return;
+  *dst_view = *src;
+  if (m) dst_view->model = *m;
+}
+
+void config_append_driver_hint(char *buf, size_t cap, const model_driver_t *drv) {
+  if (!buf || cap == 0 || !drv) return;
+  if (drv->prompt_style && strcmp(drv->prompt_style, "concise") == 0) {
+    strncat(buf,
+            "\n\n## Model Driver (concise)\n"
+            "Focus strictly on the goal, hard constraints, and acceptance checks. Avoid filler.\n",
+            cap - strlen(buf) - 1);
+  } else if (drv->prompt_style && strcmp(drv->prompt_style, "scaffolded") == 0) {
+    strncat(buf,
+            "\n\n## Model Driver (scaffolded)\n"
+            "Work in small explicit steps: verify inputs before acting, follow exact JSON/schema keys, "
+            "and stop early with a clear error instead of guessing when prerequisites are missing.\n",
+            cap - strlen(buf) - 1);
+  }
+  if (drv->edit_mode && drv->edit_mode[0] && strcmp(drv->edit_mode, "default") != 0) {
+    if (strcmp(drv->edit_mode, "patch") == 0) {
+      strncat(buf,
+              "\nPreferred code edit primitive: apply_patch / apply_diff for multi-hunk edits.\n",
+              cap - strlen(buf) - 1);
+    } else if (strcmp(drv->edit_mode, "edit_file") == 0) {
+      strncat(buf,
+              "\nPreferred code edit primitive: edit_file with small exact line-range or unique snippets.\n",
+              cap - strlen(buf) - 1);
+    } else if (strcmp(drv->edit_mode, "block") == 0) {
+      strncat(buf,
+              "\nPreferred code edit primitive: read the target block with line numbers first, then replace the whole clean block.\n",
+              cap - strlen(buf) - 1);
+    }
+  }
 }
 
 static int fill_plan(agent_config_t *c, yyjson_val *obj) {
@@ -828,6 +1247,60 @@ static int fill_dag_runtime(agent_config_t *c, yyjson_val *obj) {
     }
     free(c->dag_runtime.record_dir);
     c->dag_runtime.record_dir = dup_str(dir);
+  }
+  return 0;
+}
+
+/* 解析顶层 telemetry{}：实时认知水位表路径、TTL、轮转探针周期、EWMA 与滞回参数。 */
+static int fill_telemetry(agent_config_t *c, yyjson_val *obj) {
+  yyjson_val *v;
+  int b;
+  if (!yyjson_is_obj(obj)) {
+    fprintf(stderr, "neo: config error at /telemetry: expected object\n");
+    return -1;
+  }
+  v = yyjson_obj_get(obj, "enabled");
+  if (v && yy_bool(v, &b) == 0) c->telemetry.enabled = b;
+  v = yyjson_obj_get(obj, "path");
+  if (v) {
+    const char *p;
+    if (!yyjson_is_str(v)) {
+      fprintf(stderr, "neo: config error at /telemetry/path: expected string\n");
+      return -1;
+    }
+    p = yyjson_get_str(v);
+    if (p && strstr(p, "..")) {
+      fprintf(stderr, "neo: config error at /telemetry/path: must not contain ..\n");
+      return -1;
+    }
+    if (p && p[0]) {
+      free(c->telemetry.path);
+      c->telemetry.path = dup_str(p);
+    }
+  }
+  v = yyjson_obj_get(obj, "ttl_sec");
+  if (yyjson_is_int(v) || yyjson_is_uint(v)) {
+    int t = (int)yyjson_get_sint(v);
+    if (t > 0) c->telemetry.ttl_sec = t;
+  }
+  v = yyjson_obj_get(obj, "probe_interval_sec");
+  if (yyjson_is_int(v) || yyjson_is_uint(v)) {
+    int psec = (int)yyjson_get_sint(v);
+    if (psec < 0) {
+      fprintf(stderr, "neo: config error at /telemetry/probe_interval_sec: must be >= 0\n");
+      return -1;
+    }
+    c->telemetry.probe_interval_sec = psec;
+  }
+  v = yyjson_obj_get(obj, "ewma_alpha");
+  if (yyjson_is_num(v)) {
+    double a = yyjson_get_num(v);
+    if (a > 0.0 && a <= 1.0) c->telemetry.ewma_alpha = a;
+  }
+  v = yyjson_obj_get(obj, "hysteresis");
+  if (yyjson_is_num(v)) {
+    double h = yyjson_get_num(v);
+    if (h >= 0.0 && h <= 20.0) c->telemetry.hysteresis = h;
   }
   return 0;
 }
@@ -1058,6 +1531,7 @@ int config_append_dag_val(agent_config_t *c, yyjson_val *wobj, const char *err_c
     s = &wf->steps[wf->step_count];
     memset(s, 0, sizeof(*s));
     s->tools_on = 1;
+    s->min_tier = -1;
     s->id = yy_dup_str(yyjson_obj_get(st, "id"));
     type_v = yyjson_obj_get(st, "type");
     if (yyjson_is_str(type_v))
@@ -1153,6 +1627,39 @@ int config_append_dag_val(agent_config_t *c, yyjson_val *wobj, const char *err_c
         s->timeout_sec = t;
       }
     }
+    /* 节点级多模型路由、角色、能力门槛与确定性校验门禁（仅 llm 步有效，validate_dags 校验） */
+    s->model = yy_dup_str(yyjson_obj_get(st, "model"));
+    s->role = yy_dup_str(yyjson_obj_get(st, "role"));
+    s->escalate_to = yy_dup_str(yyjson_obj_get(st, "escalate_to"));
+    {
+      yyjson_val *mt = yyjson_obj_get(st, "min_tier");
+      if (yyjson_is_int(mt) || yyjson_is_uint(mt)) s->min_tier = (int)yyjson_get_sint(mt);
+    }
+    {
+      yyjson_val *val_obj = yyjson_obj_get(st, "validate");
+      if (val_obj) {
+        yyjson_val *vj, *vc, *vt;
+        int b = 0;
+        if (!yyjson_is_obj(val_obj)) {
+          fprintf(stderr, "neo: %s/steps/%zu/validate: expected object\n", ctx, si);
+          return -1;
+        }
+        vj = yyjson_obj_get(val_obj, "json");
+        if (vj && yy_bool(vj, &b) == 0) s->validate_json = b;
+        vc = yyjson_obj_get(val_obj, "contains");
+        if (vc) {
+          snprintf(pathbuf, sizeof(pathbuf), "%s/steps/%zu/validate/contains", ctx, si);
+          if (yy_string_array(vc, &s->validate_contains, &s->validate_contains_count, 8, pathbuf) != 0)
+            return -1;
+        }
+        vt = yyjson_obj_get(val_obj, "tool");
+        if (vt && !yyjson_is_str(vt)) {
+          fprintf(stderr, "neo: %s/steps/%zu/validate/tool: expected string\n", ctx, si);
+          return -1;
+        }
+        if (yyjson_is_str(vt) && yyjson_get_str(vt)[0]) s->validate_tool = yy_dup_str(vt);
+      }
+    }
     wf->step_count++;
   }
   c->dag_count++;
@@ -1213,14 +1720,55 @@ int config_load_file(agent_config_t *c, const char *path) {
     return -1;
   }
 
-  if ((sec = yyjson_obj_get(root, "model")) && fill_model(c, sec) != 0) goto fail;
+  {
+    int has_single_model = 0;
+    yyjson_val *dm = yyjson_obj_get(root, "default_model");
+    if (dm) {
+      if (!yyjson_is_str(dm)) {
+        fprintf(stderr, "neo: config error at /default_model: expected string\n");
+        goto fail;
+      }
+      c->default_model = yy_dup_str(dm);
+    }
+    if ((sec = yyjson_obj_get(root, "model"))) {
+      has_single_model = 1;
+      if (fill_model(c, sec) != 0) goto fail;
+    }
+    if ((sec = yyjson_obj_get(root, "models")) && fill_models(c, sec) != 0) goto fail;
+    /* 若配置了 default_model，必须命中 models 池，并设为当前激活模型。 */
+    if (c->default_model && c->default_model[0]) {
+      const model_config_t *defm = config_find_model(c, c->default_model);
+      if (!defm) {
+        fprintf(stderr, "neo: config error at /default_model: unknown model alias '%s'\n",
+                c->default_model);
+        goto fail;
+      }
+      clone_model_fields(&c->model, defm);
+    } else if (!has_single_model && c->model_count > 0) {
+      /* 仅配 models 未配 model 与 default_model 时，回退取第一项。 */
+      clone_model_fields(&c->model, &c->models[0]);
+    }
+  }
   if ((sec = yyjson_obj_get(root, "memory")) && fill_memory(c, sec) != 0) goto fail;
   if ((sec = yyjson_obj_get(root, "soul")) && fill_soul(c, sec) != 0) goto fail;
   if ((sec = yyjson_obj_get(root, "workspace")) && fill_workspace(c, sec) != 0) goto fail;
   if ((sec = yyjson_obj_get(root, "session")) && fill_session(c, sec) != 0) goto fail;
   if ((sec = yyjson_obj_get(root, "roles")) && fill_roles(c, sec) != 0) goto fail;
+  /* 校验 roles.<id>.model 引用的别名存在于 models 池中。 */
+  {
+    int ri;
+    for (ri = 0; ri < c->role_count; ri++) {
+      if (c->roles[ri].model && c->roles[ri].model[0] &&
+          !config_find_model(c, c->roles[ri].model)) {
+        fprintf(stderr, "neo: config error at /roles/%s/model: unknown model alias '%s'\n",
+                c->roles[ri].name ? c->roles[ri].name : "?", c->roles[ri].model);
+        goto fail;
+      }
+    }
+  }
   if ((sec = yyjson_obj_get(root, "plan")) && fill_plan(c, sec) != 0) goto fail;
   if ((sec = yyjson_obj_get(root, "dag")) && fill_dag_runtime(c, sec) != 0) goto fail;
+  if ((sec = yyjson_obj_get(root, "telemetry")) && fill_telemetry(c, sec) != 0) goto fail;
   if ((sec = yyjson_obj_get(root, "bootstrap")) &&
       fill_paths_section(sec, &c->bootstrap.paths, &c->bootstrap.path_count,
                          &c->bootstrap.max_chars_per_file, "bootstrap") != 0)
@@ -1288,10 +1836,7 @@ fail:
 void config_apply_env(agent_config_t *c) {
   const char *v;
   v = getenv("NEO_MODEL");
-  if (v && v[0]) {
-    free(c->model.name);
-    c->model.name = dup_str(v);
-  }
+  if (v && v[0]) config_apply_model_override(c, v);
   v = getenv("NEO_BASE_URL");
   if (v && v[0]) {
     free(c->model.base_url);

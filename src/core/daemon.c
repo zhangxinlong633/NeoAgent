@@ -10,10 +10,13 @@
 #include "capability_matrix.h"
 #include "config.h"
 #include "llm.h"
+#include "neo_bench.h"
+#include "neo_govern.h"
 #include "neo_md_term.h"
 #include "neo_memory.h"
 #include "neo_prompt.h"
 #include "neo_session.h"
+#include "neo_telemetry.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -766,7 +769,8 @@ static int shell_is_builtin_name(const char *name) {
                                 "type",    "which",  "alias",  "unalias", "hostname","uptime",
                                 "id",      "pushd",  "popd",   "dirs",    "cat",     "head",
                                 "tail",    "mkdir",  "touch",  "basename","dirname", "realpath",
-                                "wc",      "cal",    "printenv"};
+                                "wc",      "cal",    "printenv",
+                                "models",  "telemetry", "bench", "doctor", "release", "verify"};
   int i;
   for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
     if (strcmp(name, names[i]) == 0) return 1;
@@ -1538,6 +1542,75 @@ static int shell_builtin(const agent_config_t *conf, const char *line) {
     return 1;
   }
   if (shell_cmd_is(line, "cap", &rest)) return shell_direct_capability(conf, rest, col);
+  if (strcmp(line, "models") == 0) {
+    int i;
+    fprintf(stderr, "%s%-14s %-24s %-11s %-5s %-5s%s\n",
+            col ? D_BOLD D_CYAN : "", "ALIAS", "MODEL", "DRIVER", "DECL", "LIVE", col ? D_RESET : "");
+    if (conf && conf->model_count > 0) {
+      for (i = 0; i < conf->model_count; i++) {
+        const model_config_t *m = &conf->models[i];
+        int from_live = 0;
+        int eff = neo_telemetry_effective_tier(conf, m, NULL, &from_live);
+        char d_str[8], l_str[8];
+        if (m->tier >= 0) snprintf(d_str, sizeof(d_str), "L%d", m->tier);
+        else snprintf(d_str, sizeof(d_str), "-");
+        if (from_live) snprintf(l_str, sizeof(l_str), "L%d", eff);
+        else snprintf(l_str, sizeof(l_str), "-");
+        fprintf(stderr, "%-14s %-24.24s %-11s %-5s %-5s\n",
+                m->alias ? m->alias : "?", m->name ? m->name : "",
+                m->driver.prompt_style ? m->driver.prompt_style : "default", d_str, l_str);
+      }
+    } else if (conf) {
+      int from_live = 0;
+      int eff = neo_telemetry_effective_tier(conf, &conf->model, NULL, &from_live);
+      fprintf(stderr, "%-14s %-24.24s %-11s %-5s %-5s\n",
+              "default", conf->model.name ? conf->model.name : "",
+              conf->model.driver.prompt_style ? conf->model.driver.prompt_style : "default",
+              conf->model.tier >= 0 ? "set" : "-", from_live ? (eff >= 0 ? "live" : "-") : "-");
+    }
+    return 1;
+  }
+  if (shell_cmd_is(line, "telemetry", &rest)) {
+    int prom = (rest && strstr(rest, "--prom") != NULL);
+    int as_json = (rest && (strstr(rest, "-j") != NULL || strstr(rest, "--json") != NULL));
+    if (prom) (void)neo_telemetry_print_prometheus(conf, stdout);
+    else (void)neo_telemetry_print_summary(conf, stdout, as_json);
+    fflush(stdout);
+    return 1;
+  }
+  if (shell_cmd_is(line, "doctor", &rest)) {
+    int as_json = (rest && (strstr(rest, "-j") != NULL || strstr(rest, "--json") != NULL));
+    (void)neo_govern_doctor(conf, as_json, stdout);
+    fflush(stdout);
+    return 1;
+  }
+  if (shell_cmd_is(line, "release", &rest)) {
+    const char *tag = (rest && rest[0]) ? rest : "shell";
+    (void)neo_govern_emit_release_manifest(conf, tag, NULL, stdout);
+    fflush(stdout);
+    return 1;
+  }
+  if (shell_cmd_is(line, "verify", &rest)) {
+    if (!rest || !rest[0]) {
+      fputs("用法: verify <提案文件路径>\n", stderr);
+      return 1;
+    }
+    (void)neo_govern_verify_proposal(conf, rest, 0, stdout);
+    fflush(stdout);
+    return 1;
+  }
+  if (shell_cmd_is(line, "bench", &rest)) {
+    int ref_only = (rest && strstr(rest, "--ref-only") != NULL);
+    int all = (rest && strstr(rest, "--all") != NULL);
+    int tune = (rest && strstr(rest, "--tune-driver") != NULL);
+    int no_cache = (rest && strstr(rest, "--no-cache") != NULL);
+    if (ref_only) (void)neo_bench_print_reference(stdout, 0);
+    else if (tune) (void)neo_bench_tune_driver(conf, 1, 0, stdout);
+    else if (all) (void)neo_bench_run_all(conf, 1, !no_cache, 0, stdout);
+    else (void)neo_bench_run(conf, 1, !no_cache, 0, stdout);
+    fflush(stdout);
+    return 1;
+  }
   if (shell_cmd_is(line, "echo", &rest)) {
     int nl = 1;
     if (rest && strncmp(rest, "-n", 2) == 0 && (rest[2] == '\0' || rest[2] == ' ')) {
@@ -2291,6 +2364,17 @@ static void daemon_print_assistant(const char *data, size_t size, int render, in
   fflush(stdout);
 }
 
+/* 轮转单维微探针节拍：开启 telemetry.probe_interval_sec>0 时按周期抽测 1 维更新水位。 */
+static void daemon_maybe_probe(const agent_config_t *conf, time_t *last_ts, int *cursor,
+                               int verbose) {
+  time_t now;
+  if (!conf || !conf->telemetry.enabled || conf->telemetry.probe_interval_sec <= 0) return;
+  now = time(NULL);
+  if (*last_ts != 0 && (now - *last_ts) < (time_t)conf->telemetry.probe_interval_sec) return;
+  (void)neo_bench_run_one_probe(conf, (*cursor)++, verbose);
+  *last_ts = now;
+}
+
 int run_daemon_stdin(agent_config_t *conf, int debug, int verbose, int render,
                      char *const *session_ids, int n_ids) {
   char *system_prompt = malloc(SYSTEM_MAX);
@@ -2298,6 +2382,8 @@ int run_daemon_stdin(agent_config_t *conf, int debug, int verbose, int render,
   int interactive;
   int max_turns;
   const char *write_id = NULL;
+  time_t last_probe_ts = 0;
+  int probe_cursor = 0;
   if (!system_prompt || !line_buf) {
     free(system_prompt);
     free(line_buf);
@@ -2331,6 +2417,8 @@ int run_daemon_stdin(agent_config_t *conf, int debug, int verbose, int render,
     llm_response_t resp = {0};
     int use_color;
     const char *cy, *bd, *re;
+
+    daemon_maybe_probe(conf, &last_probe_ts, &probe_cursor, verbose || debug);
 
     if (interactive && getenv("NEO_SHELL") && getenv("NEO_SHELL")[0]) {
       shell_print_prompt();
@@ -2485,6 +2573,8 @@ int run_daemon_socket(agent_config_t *conf, const char *socket_path, int debug, 
 
   char *system_prompt = malloc(SYSTEM_MAX);
   char *line_buf = malloc(LINE_MAX);
+  time_t last_probe_ts = 0;
+  int probe_cursor = 0;
   if (!system_prompt || !line_buf) {
     free(system_prompt);
     free(line_buf);
@@ -2494,7 +2584,21 @@ int run_daemon_socket(agent_config_t *conf, const char *socket_path, int debug, 
   }
 
   for (;;) {
-    int client = accept(fd, NULL, NULL);
+    int client;
+    /* 开启 telemetry.probe_interval_sec 时用 select 定时唤醒，空闲 socket daemon 也能按周期探测。 */
+    if (conf && conf->telemetry.enabled && conf->telemetry.probe_interval_sec > 0) {
+      fd_set rfds;
+      struct timeval tv;
+      int sel;
+      daemon_maybe_probe(conf, &last_probe_ts, &probe_cursor, verbose || debug);
+      FD_ZERO(&rfds);
+      FD_SET(fd, &rfds);
+      tv.tv_sec = conf->telemetry.probe_interval_sec > 5 ? 5 : conf->telemetry.probe_interval_sec;
+      tv.tv_usec = 0;
+      sel = select(fd + 1, &rfds, NULL, NULL, &tv);
+      if (sel <= 0) continue;
+    }
+    client = accept(fd, NULL, NULL);
     if (client < 0) continue;
     line_buf[0] = '\0';
     size_t n = 0;

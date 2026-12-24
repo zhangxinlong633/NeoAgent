@@ -1,21 +1,15 @@
 /*
- * neo_http：BearHttpsClient 的薄封装。
- * 不把 vendor 头文件泄漏到 llm / agent_tools。
- *
- * DNS：库默认走 DoH（dns.google / nextdns），国内等网络常失败；
- * 上游 BEARSSL_USSE_GET_ADDRINFO 路径在 darwin 上 TLS 易 BR_ERR_IO。
- * 因此在此用系统 getaddrinfo 解析后 set_known_ips，走库内 IPv4 直连。
+ * neo_http：基于系统 libcurl 的轻量 HTTPS 门面。
+ * llm / agent_tools / http_get 只通过 neo_http.h 调用，不直接暴露底层网络库细节。
+ * 相比 BearHttpsClient：原生走系统 DNS、现代 TLS 1.3、代理环境变量及可靠的连接/总超时控制。
  */
 #include "neo_http.h"
-#include "BearHttpsClient.h"
-#include <arpa/inet.h>
-#include <netdb.h>
+#include <curl/curl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/types.h>
+#include <strings.h>
 
 void neo_http_response_free(neo_http_response_t *r) {
   if (!r) return;
@@ -30,14 +24,6 @@ void neo_http_response_free(neo_http_response_t *r) {
   r->retry_after_sec = 0;
 }
 
-static void neo_http_set_error(neo_http_response_t *out, const char *fmt, ...) {
-  va_list ap;
-  if (!out || !fmt) return;
-  va_start(ap, fmt);
-  vsnprintf(out->error, sizeof(out->error), fmt, ap);
-  va_end(ap);
-}
-
 static void neo_http_response_clear(neo_http_response_t *out) {
   if (!out) return;
   out->body = NULL;
@@ -49,235 +35,189 @@ static void neo_http_response_clear(neo_http_response_t *out) {
   out->retry_after_sec = 0;
 }
 
-/* Bear 的 connection_timeout 以毫秒计（IPv4 connect 路径）；默认仅 2s。 */
-static void neo_http_apply_timeout(BearHttpsRequest *req, int timeout_sec) {
-  long ms;
-  if (!req) return;
-  if (timeout_sec < 1) timeout_sec = 30;
-  if (timeout_sec > 600) timeout_sec = 600;
-  ms = (long)timeout_sec * 1000L;
-  req->connection_timeout = ms;
+static void neo_http_set_error(neo_http_response_t *out, const char *fmt, ...) {
+  va_list ap;
+  if (!out || !fmt) return;
+  va_start(ap, fmt);
+  vsnprintf(out->error, sizeof(out->error), fmt, ap);
+  va_end(ap);
 }
 
-/*
- * 从 https://host[:port]/path 抽出 host 到 out（不含端口）。
- * 返回 0 成功。
- */
-static int neo_http_url_host(const char *url, char *out, size_t out_sz) {
-  const char *p, *end;
-  size_t n;
-  if (!url || !out || out_sz < 2) return -1;
-  p = url;
-  if (!strncmp(p, "https://", 8))
-    p += 8;
-  else if (!strncmp(p, "http://", 7))
-    p += 7;
-  else
-    return -1;
-  if (*p == '[') return -1; /* 不支持 IPv6 literal */
-  end = p;
-  while (*end && *end != '/' && *end != ':' && *end != '?' && *end != '#') end++;
-  n = (size_t)(end - p);
-  if (n == 0 || n >= out_sz) return -1;
-  memcpy(out, p, n);
-  out[n] = '\0';
-  return 0;
-}
-
-/*
- * 系统解析 A 记录，钉到 known_ips，避免 DoH。
- * ip_storage / ips 须在 fetch 完成前保持有效。
- */
-static int neo_http_pin_system_dns(BearHttpsRequest *req, const char *url, char *ip_storage,
-                                   size_t ip_storage_sz, const char **ips, int *ips_n,
-                                   neo_http_response_t *out) {
-  char host[256];
-  struct addrinfo hints, *res = NULL, *ai;
-  int ga;
-
-  *ips_n = 0;
-  if (neo_http_url_host(url, host, sizeof(host)) != 0) return -1;
-
-  /* 已是字面 IPv4：直接钉住。 */
-  {
-    struct in_addr tmp;
-    if (inet_pton(AF_INET, host, &tmp) == 1) {
-      if (strlen(host) >= ip_storage_sz) return -1;
-      memcpy(ip_storage, host, strlen(host) + 1);
-      ips[0] = ip_storage;
-      *ips_n = 1;
-      BearHttpsRequest_set_known_ips(req, ips, 1);
-      return 0;
-    }
-  }
-
-  memset(&hints, 0, sizeof(hints));
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  ga = getaddrinfo(host, NULL, &hints, &res);
-  if (ga != 0 || !res) {
-    neo_http_set_error(out, "DNS resolve failed for %s: %s", host,
-                       ga != 0 ? gai_strerror(ga) : "no address");
-    fprintf(stderr, "neo http: DNS resolve failed for %s: %s\n", host,
-            ga != 0 ? gai_strerror(ga) : "no address");
-    return -1;
-  }
-  for (ai = res; ai; ai = ai->ai_next) {
-    if (ai->ai_family != AF_INET) continue;
-    if (!inet_ntop(AF_INET, &((struct sockaddr_in *)ai->ai_addr)->sin_addr, ip_storage,
-                   (socklen_t)ip_storage_sz)) {
-      freeaddrinfo(res);
-      return -1;
-    }
-    ips[0] = ip_storage;
-    *ips_n = 1;
-    BearHttpsRequest_set_known_ips(req, ips, 1);
-    freeaddrinfo(res);
-    return 0;
-  }
-  freeaddrinfo(res);
-  neo_http_set_error(out, "no IPv4 address for %s", host);
-  fprintf(stderr, "neo http: no IPv4 for %s\n", host);
-  return -1;
-}
-
-static int neo_http_copy_body(BearHttpsResponse *resp, size_t max_body, neo_http_response_t *out) {
-  const char *body;
+typedef struct {
+  char *buf;
   size_t len;
-  size_t copy_len;
-  char *dup;
+  size_t cap;
+  size_t max_body; /* 0 = 不限制 */
+} neo_curl_buf_t;
 
-  body = BearHttpsResponse_read_body_str(resp);
-  if (BearHttpsResponse_error(resp)) {
-    neo_http_set_error(out, "read body: %s",
-                       BearHttpsResponse_get_error_msg(resp) ? BearHttpsResponse_get_error_msg(resp) : "unknown");
-    fprintf(stderr, "neo http: read body: %s\n",
-            BearHttpsResponse_get_error_msg(resp) ? BearHttpsResponse_get_error_msg(resp) : "unknown");
-    return -1;
+static size_t neo_curl_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata) {
+  neo_curl_buf_t *b = (neo_curl_buf_t *)userdata;
+  size_t chunk = size * nmemb;
+  size_t take = chunk;
+  if (!b || chunk == 0) return chunk;
+  if (b->max_body > 0) {
+    if (b->len >= b->max_body) return chunk; /* 超出截断上限后继续丢弃，不中断传输 */
+    if (take > b->max_body - b->len) take = b->max_body - b->len;
   }
-  if (!body) body = "";
-  len = strlen(body);
-  copy_len = len;
-  if (max_body > 0 && copy_len > max_body) copy_len = max_body;
-  dup = malloc(copy_len + 1);
-  if (!dup) return -1;
-  memcpy(dup, body, copy_len);
-  dup[copy_len] = '\0';
-  out->body = dup;
-  out->body_len = copy_len;
-  return 0;
+  if (b->len + take + 1 > b->cap) {
+    size_t ncap = b->cap ? b->cap * 2 : 4096;
+    while (ncap < b->len + take + 1) ncap *= 2;
+    char *nb = realloc(b->buf, ncap);
+    if (!nb) return 0; /* OOM 终止传输 */
+    b->buf = nb;
+    b->cap = ncap;
+  }
+  memcpy(b->buf + b->len, ptr, take);
+  b->len += take;
+  b->buf[b->len] = '\0';
+  return chunk;
 }
 
-static int neo_http_finish(BearHttpsRequest *req, BearHttpsResponse *resp, size_t max_body,
-                           neo_http_response_t *out) {
-  int rc = -1;
-  if (!resp) {
-    neo_http_set_error(out, "fetch returned no response");
-    fprintf(stderr, "neo http: fetch returned NULL\n");
-    goto done;
+/* 解析响应头：提取 x-request-id / x-ds-trace-id / Retry-After / Location。 */
+static size_t neo_curl_header_cb(char *buffer, size_t size, size_t nitems, void *userdata) {
+  neo_http_response_t *out = (neo_http_response_t *)userdata;
+  size_t total = size * nitems;
+  const char *colon;
+  size_t klen, vlen;
+  const char *val;
+
+  if (!out || !buffer || total == 0) return total;
+  colon = memchr(buffer, ':', total);
+  if (!colon) return total;
+  klen = (size_t)(colon - buffer);
+  val = colon + 1;
+  vlen = total - klen - 1;
+  while (vlen > 0 && (*val == ' ' || *val == '\t')) {
+    val++;
+    vlen--;
   }
-  if (BearHttpsResponse_error(resp)) {
-    neo_http_set_error(out, "%s",
-                       BearHttpsResponse_get_error_msg(resp) ? BearHttpsResponse_get_error_msg(resp) : "request failed");
-    fprintf(stderr, "neo http: %s\n",
-            BearHttpsResponse_get_error_msg(resp) ? BearHttpsResponse_get_error_msg(resp) : "request failed");
-    goto done;
-  }
-  out->status = (long)BearHttpsResponse_get_status_code(resp);
-  {
-    const char *rid = BearHttpsResponse_get_header_value_by_key(resp, "x-request-id");
-    const char *ra = BearHttpsResponse_get_header_value_by_key(resp, "Retry-After");
-    if (!rid) rid = BearHttpsResponse_get_header_value_by_key(resp, "x-ds-trace-id");
-    if (!rid) rid = BearHttpsResponse_get_header_value_by_sanitized_key(resp, "x-request-id");
-    if (!rid) rid = BearHttpsResponse_get_header_value_by_sanitized_key(resp, "x-ds-trace-id");
-    if (!ra) ra = BearHttpsResponse_get_header_value_by_sanitized_key(resp, "Retry-After");
-    if (rid && rid[0]) snprintf(out->request_id, sizeof(out->request_id), "%s", rid);
-    if (ra && ra[0]) {
-      char *end = NULL;
-      long seconds = strtol(ra, &end, 10);
-      if (end && end != ra && seconds > 0) out->retry_after_sec = seconds;
+  while (vlen > 0 && (val[vlen - 1] == '\r' || val[vlen - 1] == '\n' ||
+                      val[vlen - 1] == ' ' || val[vlen - 1] == '\t'))
+    vlen--;
+
+  if ((klen == 12 && strncasecmp(buffer, "x-request-id", 12) == 0) ||
+      (klen == 13 && strncasecmp(buffer, "x-ds-trace-id", 13) == 0)) {
+    if (!out->request_id[0] && vlen > 0) {
+      size_t copy = vlen < sizeof(out->request_id) - 1 ? vlen : sizeof(out->request_id) - 1;
+      memcpy(out->request_id, val, copy);
+      out->request_id[copy] = '\0';
+    }
+  } else if (klen == 11 && strncasecmp(buffer, "Retry-After", 11) == 0) {
+    char num[32];
+    char *end = NULL;
+    long sec;
+    size_t copy = vlen < sizeof(num) - 1 ? vlen : sizeof(num) - 1;
+    memcpy(num, val, copy);
+    num[copy] = '\0';
+    sec = strtol(num, &end, 10);
+    if (end && end != num && sec > 0) out->retry_after_sec = sec;
+  } else if (klen == 8 && strncasecmp(buffer, "Location", 8) == 0) {
+    if (vlen > 0) {
+      char *loc = malloc(vlen + 1);
+      if (loc) {
+        memcpy(loc, val, vlen);
+        loc[vlen] = '\0';
+        free(out->location);
+        out->location = loc;
+      }
     }
   }
-  /* 3xx 的跳转目标：交给上层决定跟不跟（上层还要按白名单逐跳校验）。 */
-  if (out->status >= 300 && out->status < 400) {
-    const char *loc = BearHttpsResponse_get_header_value_by_key(resp, "Location");
-    if (!loc) loc = BearHttpsResponse_get_header_value_by_sanitized_key(resp, "Location");
-    if (loc && loc[0]) {
-      size_t n = strlen(loc);
-      out->location = malloc(n + 1);
-      if (out->location) memcpy(out->location, loc, n + 1);
-    }
-  }
-  if (neo_http_copy_body(resp, max_body, out) != 0) goto done;
-  rc = 0;
-done:
-  if (req) BearHttpsRequest_free(req);
-  if (resp) BearHttpsResponse_free(resp);
-  return rc;
+  return total;
 }
 
-int neo_http_get(const char *url, size_t max_body, int timeout_sec, neo_http_response_t *out) {
-  BearHttpsRequest *req;
-  BearHttpsResponse *resp;
-  char ip_storage[64];
-  const char *ips[1];
-  int ips_n = 0;
+static void neo_curl_ensure_init(void) {
+  static int inited = 0;
+  if (!inited) {
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+    inited = 1;
+  }
+}
+
+static int neo_curl_perform(const char *url, int is_post, const char *bearer_or_null,
+                            const char *json_body, size_t max_body, int timeout_sec,
+                            neo_http_response_t *out) {
+  CURL *curl;
+  CURLcode res;
+  struct curl_slist *hdrs = NULL;
+  neo_curl_buf_t b;
+  long connect_to;
+  char errbuf[CURL_ERROR_SIZE];
 
   if (!url || !out) return -1;
   neo_http_response_clear(out);
-  req = newBearHttpsRequest(url);
-  if (!req) {
-    neo_http_set_error(out, "cannot create HTTPS request");
+  neo_curl_ensure_init();
+
+  if (timeout_sec < 1) timeout_sec = 30;
+  if (timeout_sec > 600) timeout_sec = 600;
+  connect_to = timeout_sec < 10 ? (long)timeout_sec : 10L;
+
+  curl = curl_easy_init();
+  if (!curl) {
+    neo_http_set_error(out, "curl_easy_init failed");
     return -1;
   }
-  neo_http_apply_timeout(req, timeout_sec);
-  if (neo_http_pin_system_dns(req, url, ip_storage, sizeof(ip_storage), ips, &ips_n, out) != 0) {
-    BearHttpsRequest_free(req);
+
+  memset(&b, 0, sizeof(b));
+  b.max_body = max_body;
+  errbuf[0] = '\0';
+
+  curl_easy_setopt(curl, CURLOPT_URL, url);
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_to);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT, (long)timeout_sec);
+  /* 禁止自动跟随重定向：3xx 交给上层白名单逐跳校验。 */
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+  curl_easy_setopt(curl, CURLOPT_USERAGENT, "neo-tools/1");
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, neo_curl_write_cb);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &b);
+  curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, neo_curl_header_cb);
+  curl_easy_setopt(curl, CURLOPT_HEADERDATA, out);
+  curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
+
+  if (is_post) {
+    hdrs = curl_slist_append(hdrs, "Content-Type: application/json");
+    hdrs = curl_slist_append(hdrs, "Accept: application/json");
+    if (bearer_or_null && bearer_or_null[0]) {
+      char auth[1100];
+      snprintf(auth, sizeof(auth), "Authorization: Bearer %s", bearer_or_null);
+      hdrs = curl_slist_append(hdrs, auth);
+    }
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, json_body ? json_body : "");
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)(json_body ? strlen(json_body) : 0));
+  }
+
+  res = curl_easy_perform(curl);
+  if (res != CURLE_OK) {
+    const char *msg = errbuf[0] ? errbuf : curl_easy_strerror(res);
+    neo_http_set_error(out, "%s", msg ? msg : "curl request failed");
+    fprintf(stderr, "neo http: %s\n", out->error);
+    free(b.buf);
+    if (hdrs) curl_slist_free_all(hdrs);
+    curl_easy_cleanup(curl);
     return -1;
   }
-  BearHttpsRequest_set_method(req, "GET");
-  /* 与旧 curl FOLLOWLOCATION=0 对齐：禁止自动跟随。 */
-  BearHttpsRequest_set_max_redirections(req, 0);
-  BearHttpsRequest_add_header(req, "User-Agent", "neo-tools/1");
-  resp = BearHttpsRequest_fetch(req);
-  return neo_http_finish(req, resp, max_body, out);
+
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &out->status);
+  if (!b.buf) {
+    b.buf = calloc(1, 1);
+    b.len = 0;
+  }
+  out->body = b.buf;
+  out->body_len = b.len;
+
+  if (hdrs) curl_slist_free_all(hdrs);
+  curl_easy_cleanup(curl);
+  return 0;
+}
+
+int neo_http_get(const char *url, size_t max_body, int timeout_sec, neo_http_response_t *out) {
+  return neo_curl_perform(url, 0, NULL, NULL, max_body, timeout_sec, out);
 }
 
 int neo_http_post_json(const char *url, const char *bearer_or_null, const char *json_body,
                        int timeout_sec, neo_http_response_t *out) {
-  BearHttpsRequest *req;
-  BearHttpsResponse *resp;
-  char *body_copy;
-  char ip_storage[64];
-  const char *ips[1];
-  int ips_n = 0;
-
-  if (!url || !json_body || !out) return -1;
-  neo_http_response_clear(out);
-  req = newBearHttpsRequest(url);
-  if (!req) {
-    neo_http_set_error(out, "cannot create HTTPS request");
-    return -1;
-  }
-  neo_http_apply_timeout(req, timeout_sec);
-  if (neo_http_pin_system_dns(req, url, ip_storage, sizeof(ip_storage), ips, &ips_n, out) != 0) {
-    BearHttpsRequest_free(req);
-    return -1;
-  }
-  BearHttpsRequest_set_method(req, "POST");
-  BearHttpsRequest_add_header(req, "Content-Type", "application/json");
-  BearHttpsRequest_add_header(req, "Accept", "application/json");
-  if (bearer_or_null && bearer_or_null[0]) {
-    char auth[1100];
-    snprintf(auth, sizeof(auth), "Bearer %s", bearer_or_null);
-    BearHttpsRequest_add_header(req, "Authorization", auth);
-  }
-  body_copy = strdup(json_body);
-  if (!body_copy) {
-    BearHttpsRequest_free(req);
-    return -1;
-  }
-  BearHttpsRequest_send_body_str_with_ownership_control(req, body_copy, BEARSSL_HTTPS_GET_OWNERSHIP);
-  resp = BearHttpsRequest_fetch(req);
-  return neo_http_finish(req, resp, 0, out);
+  if (!json_body) return -1;
+  return neo_curl_perform(url, 1, bearer_or_null, json_body, 0, timeout_sec, out);
 }

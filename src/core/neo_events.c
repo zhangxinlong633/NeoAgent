@@ -21,6 +21,19 @@
 
 /* 16 hex chars + NUL；空串表示尚未生成 */
 static char g_run_id[17];
+static char g_release_id[32];
+
+void neo_events_set_release_id(const char *rel_id) {
+  if (!rel_id || !rel_id[0]) {
+    g_release_id[0] = '\0';
+    return;
+  }
+  snprintf(g_release_id, sizeof(g_release_id), "%s", rel_id);
+}
+
+const char *neo_events_release_id(void) {
+  return g_release_id[0] ? g_release_id : NULL;
+}
 
 long neo_events_now_ms(void) {
 #if defined(__APPLE__) || defined(__linux__)
@@ -102,9 +115,15 @@ void neo_events_emit(const char *name, int ok, long ms, const char *detail) {
   esc[0] = '\0';
   json_escape_append(esc, sizeof(esc), &eu, detail);
 
-  snprintf(line, sizeof(line),
-           "{\"v\":%d,\"ts\":%ld,\"run_id\":\"%s\",\"name\":\"%s\",\"ok\":%d,\"ms\":%ld,\"detail\":\"%s\"}\n",
-           NEO_EVENTS_SCHEMA_V, (long)ts, g_run_id, name, ok ? 1 : 0, ms, esc);
+  if (g_release_id[0]) {
+    snprintf(line, sizeof(line),
+             "{\"v\":%d,\"ts\":%ld,\"run_id\":\"%s\",\"release_id\":\"%s\",\"name\":\"%s\",\"ok\":%d,\"ms\":%ld,\"detail\":\"%s\"}\n",
+             NEO_EVENTS_SCHEMA_V, (long)ts, g_run_id, g_release_id, name, ok ? 1 : 0, ms, esc);
+  } else {
+    snprintf(line, sizeof(line),
+             "{\"v\":%d,\"ts\":%ld,\"run_id\":\"%s\",\"name\":\"%s\",\"ok\":%d,\"ms\":%ld,\"detail\":\"%s\"}\n",
+             NEO_EVENTS_SCHEMA_V, (long)ts, g_run_id, name, ok ? 1 : 0, ms, esc);
+  }
 
   path = getenv("NEO_EVENTS_PATH");
   if (path && path[0]) {
@@ -144,11 +163,19 @@ void neo_events_emit_step(const char *name, const char *dag, const char *step,
   u = 0;
   json_escape_append(esc_tool, sizeof(esc_tool), &u, tool);
   ts = time(NULL);
-  snprintf(line, sizeof(line),
-           "{\"v\":1,\"ts\":%ld,\"run_id\":\"%s\",\"name\":\"%s\",\"ok\":%d,\"ms\":%ld,"
-           "\"detail\":\"%s:%s\",\"dag\":\"%s\",\"step\":\"%s\",\"step_type\":\"%s\",\"tool\":\"%s\"}\n",
-           (long)ts, g_run_id, name, ok ? 1 : 0, ms, esc_dag, esc_step,
-           esc_dag, esc_step, esc_type, esc_tool);
+  if (g_release_id[0]) {
+    snprintf(line, sizeof(line),
+             "{\"v\":1,\"ts\":%ld,\"run_id\":\"%s\",\"release_id\":\"%s\",\"name\":\"%s\",\"ok\":%d,\"ms\":%ld,"
+             "\"detail\":\"%s:%s\",\"dag\":\"%s\",\"step\":\"%s\",\"step_type\":\"%s\",\"tool\":\"%s\"}\n",
+             (long)ts, g_run_id, g_release_id, name, ok ? 1 : 0, ms, esc_dag, esc_step,
+             esc_dag, esc_step, esc_type, esc_tool);
+  } else {
+    snprintf(line, sizeof(line),
+             "{\"v\":1,\"ts\":%ld,\"run_id\":\"%s\",\"name\":\"%s\",\"ok\":%d,\"ms\":%ld,"
+             "\"detail\":\"%s:%s\",\"dag\":\"%s\",\"step\":\"%s\",\"step_type\":\"%s\",\"tool\":\"%s\"}\n",
+             (long)ts, g_run_id, name, ok ? 1 : 0, ms, esc_dag, esc_step,
+             esc_dag, esc_step, esc_type, esc_tool);
+  }
   path = getenv("NEO_EVENTS_PATH");
   if (path && path[0]) {
     f = fopen(path, "a");
@@ -191,11 +218,19 @@ static void record_write(const char *step, const char *capability, const char *e
   u = 0;
   esc_user[0] = '\0';
   json_escape_append(esc_user, sizeof(esc_user), &u, g_record_user);
-  snprintf(line, sizeof(line),
-           "{\"v\":1,\"ts\":%ld,\"run_id\":\"%s\",\"dag\":\"%s\",\"step\":\"%s\","
-           "\"capability\":\"%s\",\"effect\":\"%s\",\"ok\":%d,\"ms\":%ld,\"user\":\"%s\"}\n",
-           (long)time(NULL), g_run_id, esc_dag, esc_step, esc_cap, esc_eff, ok ? 1 : 0, ms,
-           esc_user);
+  if (g_release_id[0]) {
+    snprintf(line, sizeof(line),
+             "{\"v\":1,\"ts\":%ld,\"run_id\":\"%s\",\"release_id\":\"%s\",\"dag\":\"%s\",\"step\":\"%s\","
+             "\"capability\":\"%s\",\"effect\":\"%s\",\"ok\":%d,\"ms\":%ld,\"user\":\"%s\"}\n",
+             (long)time(NULL), g_run_id, g_release_id, esc_dag, esc_step, esc_cap, esc_eff,
+             ok ? 1 : 0, ms, esc_user);
+  } else {
+    snprintf(line, sizeof(line),
+             "{\"v\":1,\"ts\":%ld,\"run_id\":\"%s\",\"dag\":\"%s\",\"step\":\"%s\","
+             "\"capability\":\"%s\",\"effect\":\"%s\",\"ok\":%d,\"ms\":%ld,\"user\":\"%s\"}\n",
+             (long)time(NULL), g_run_id, esc_dag, esc_step, esc_cap, esc_eff, ok ? 1 : 0, ms,
+             esc_user);
+  }
   fputs(line, g_record_fp);
   fflush(g_record_fp);
 }
