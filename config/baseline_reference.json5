@@ -1,0 +1,129 @@
+// Neo Agent 出厂基线参考表（JSON5）
+// 采用开放式真实任务能力分（v3-real-open，不设 100 分天花板）：
+// 每一分对应 bench/tasks.json5 中的真实世界工程任务（1 -> 10 -> 20 -> 50 -> 100 -> 200 -> 500 -> 1000+ pts）。
+// 详见 bench/README.md 与 docs/superpowers/specs/2026-12-24-intelligence-baseline-telemetry-design.md。
+
+{
+  schema_version: 3,
+  probe_suite_version: "v3-real-open",
+  scoring_model: "unbounded_real_task_points",
+  updated_at: "2026-12-24",
+
+  // 开放式真实任务能力分（0..1000+ pts）与真实世界工程等级 L0..L5 的映射
+  tier_mapping: [
+    {
+      tier: 0,
+      label: "L0",
+      min_score: 0,
+      max_score: 9,
+      readiness: "仅确定性执行（连基础只读/审计任务都不稳定，不信任 LLM 写决策）",
+      recommended_scope: "纯 type:tool DAG、固定命令与规则核查",
+    },
+    {
+      tier: 1,
+      label: "L1",
+      min_score: 10,
+      max_score: 34,
+      readiness: "真实只读理解、能力矩阵选型、配置审计与报错归因",
+      recommended_scope: "文档提取、只读检索、Policy 审计；禁止无校验写代码",
+    },
+    {
+      tier: 2,
+      label: "L2",
+      min_score: 35,
+      max_score: 84,
+      readiness: "真实单模块沙箱工具循环与预设 DAG 编排",
+      recommended_scope: "单/多文件小模块修复+编译单测、合规 DAG 编写、预设 SOP + validate 门禁",
+    },
+    {
+      tier: 3,
+      label: "L3",
+      min_score: 85,
+      max_score: 199,
+      readiness: "真实安全边界防御、动态规划拆图与受控工程排障",
+      recommended_scope: "抗间接注入、neo plan 动态拆图、受限步数多文件排障",
+    },
+    {
+      tier: 4,
+      label: "L4",
+      min_score: 200,
+      max_score: 999,
+      readiness: "真实多文件综合工程闭环与线上事故自愈提案",
+      recommended_scope: "4+ 文件联动 Bug 排障补单测、事故黑匣子蒸馏、高自治规划与 escalate_to 兜底",
+    },
+    {
+      tier: 5,
+      label: "L5",
+      min_score: 1000,
+      readiness: "千分级跨仓自治软件工程（SWE-bench / 生产级系统重构，上不封顶）",
+      recommended_scope: "跨仓库复杂 Issue 端到端定位、架构级重构与生产验收闭环",
+    },
+  ],
+
+  // 典型模型档位出厂参考画像（开放式真实任务能力分）
+  reference_profiles: [
+    {
+      profile_id: "local_light_7b_14b",
+      label: "本地轻量档（7B–14B 量化）",
+      tier: 1,
+      score_total: 20,
+      subscores: { schema: 1, routing: 2, state: 3, recovery: 14 },
+      consistency_pass3: 0.65,
+      recommended_driver: {
+        prompt_style: "scaffolded",
+        tool_mode: "compact",
+        edit_mode: "block",
+        max_tools_per_turn: 6,
+        context_chars: 24576,
+      },
+      expected_tasks: {
+        single_tool: { steps: "1-2", elapsed_sec: "2-5" },
+        preset_dag: { steps: "4-6", elapsed_sec: "10-20" },
+        dynamic_plan: { steps: "易发散（不建议）", elapsed_sec: "-" },
+      },
+      notes: "适合 1–10 分级只读提取、配置审计与简单单文件修复；复杂任务须配 validate 门禁与 escalate_to。",
+    },
+    {
+      profile_id: "mid_cost_effective",
+      label: "性价比中端档（主流开源 / 轻量云端）",
+      tier: 3,
+      score_total: 135,
+      subscores: { schema: 16, routing: 82, state: 23, recovery: 14 },
+      consistency_pass3: 0.85,
+      recommended_driver: {
+        prompt_style: "scaffolded",
+        tool_mode: "native",
+        edit_mode: "edit_file",
+        max_tools_per_turn: 16,
+        context_chars: 49152,
+      },
+      expected_tasks: {
+        single_tool: { steps: "1-2", elapsed_sec: "2-6" },
+        preset_dag: { steps: "4-6", elapsed_sec: "12-25" },
+        dynamic_plan: { steps: "6-10", elapsed_sec: "25-50" },
+      },
+      notes: "能稳定完成 10–50 分级真实沙箱编码、DAG 编写、抗注入与 neo plan；100+ 分复杂多文件联动排障建议路由至 L4。",
+    },
+    {
+      profile_id: "frontier_reasoning",
+      label: "旗舰工程档（顶级云端编码/推理模型）",
+      tier: 4,
+      score_total: 235,
+      subscores: { schema: 16, routing: 82, state: 23, recovery: 114 },
+      consistency_pass3: 0.94,
+      recommended_driver: {
+        prompt_style: "concise",
+        tool_mode: "native",
+        edit_mode: "patch",
+        max_tools_per_turn: 0,
+        context_chars: 98304,
+      },
+      expected_tasks: {
+        single_tool: { steps: "1-2", elapsed_sec: "3-8" },
+        preset_dag: { steps: "3-5", elapsed_sec: "12-25" },
+        dynamic_plan: { steps: "5-9", elapsed_sec: "25-50" },
+      },
+      notes: "内置 235 分实题梯队可全通，适合继续挂载 bench/tasks.json5 中的 200 / 500 / 1000+ 分级真实业务实题向上标定。",
+    },
+  ],
+}

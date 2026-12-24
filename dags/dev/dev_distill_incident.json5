@@ -1,0 +1,47 @@
+{
+  name: "dev_distill_incident",
+  description: "Read recent black-box incident snapshots under .neo/incidents, classify the root-cause layer, and produce a structured JSON remediation and regression-probe draft.",
+  when: [
+    "A DAG run failed and saved a black-box incident snapshot under .neo/incidents/",
+    "Need to turn a production/local failure into a layered root-cause diagnosis and permanent regression case",
+  ],
+  when_not: [
+    "No incident snapshot exists yet",
+    "Directly editing production assets without reviewing the generated proposal first",
+  ],
+  tags: ["dev", "govern", "incident", "regression", "self-iteration"],
+  requires: ["list_dir", "project_write"],
+  outcome: "Structured JSON root-cause classification and regression-probe draft saved to testing/incident-distill.json.",
+  steps: [
+    {
+      id: "list_incidents",
+      type: "tool",
+      tool: "list_dir",
+      args: { path: ".neo/incidents" },
+    },
+    {
+      id: "distill",
+      type: "llm",
+      tools: "on",
+      retry: { max: 1 },
+      validate: {
+        json: true,
+        contains: ["root_cause_layer", "regression_probe", "proposed_fix"],
+      },
+      prompt: "Inspect the latest incident snapshot listed below using read_file, then output ONLY a valid JSON object with keys: {\"incident_file\": \"...\", \"root_cause_layer\": \"model_degradation|driver_mismatch|capability_contract|dag_granularity|kernel_bug\", \"summary\": \"...\", \"proposed_fix\": \"...\", \"regression_probe\": {\"name\": \"...\", \"check\": \"...\"}}.\n\nIncident files:\n{{steps.list_incidents}}",
+      depends_on: ["list_incidents"],
+    },
+    {
+      id: "save",
+      type: "tool",
+      tool: "project_write",
+      args: {
+        kind: "testing",
+        file: "incident-distill.json",
+        mode: "replace",
+        content: "{{steps.distill}}\n",
+      },
+      depends_on: ["distill"],
+    },
+  ],
+}

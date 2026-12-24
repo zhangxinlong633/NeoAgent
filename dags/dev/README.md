@@ -8,6 +8,7 @@
 | `dev_design.json5` | `dev_design` | 读取需求，写 `design/design.md` 与 `backlog/backlog.md` |
 | `dev_implement.json5` | `dev_implement` | 读取设计和待办，修改仓库并写 `implementation/change-summary.md` |
 | `dev_verify.json5` | `dev_verify` | 运行 `make test` 与 diff 查询，并把记录写入 `testing/test-report.md` |
+| `dev_distill_incident.json5` | `dev_distill_incident` | 读取 `.neo/incidents/` 黑匣子快照，按五层根因定界并蒸馏回归用例草案至 `testing/incident-distill.json` |
 
 默认客户仓库结构：
 
