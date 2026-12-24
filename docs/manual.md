@@ -395,6 +395,38 @@ system prompt 大致顺序：开场 → UTC 时间 →（可选 cwd）→ Soul �
 
 ---
 
+## 9.1 多模型、基线标定、实时 Telemetry 与白盒治理
+
+```bash
+# 查看出厂参考标定表（零 Token，列出 L0–L4 与典型档位预期 Step / 耗时）
+./neo bench --ref-only
+
+# 运行内置 4 维微探针（单模型 / 池内全部模型 / 自动优选 driver.prompt_style）
+./neo bench --runs 3
+./neo bench --all --no-cache
+./neo bench --tune-driver
+
+# 查看实时认知 Telemetry 水位（文本 / JSON / Prometheus 指标）
+./neo telemetry
+./neo telemetry -j
+./neo telemetry --prom
+
+# 生成脱敏版本快照（绝不含 api_key）
+./neo release --tag v1.0.0 -o release.manifest.json5
+
+# 影子双跑对比（基线模型 vs 候选模型；候选回退时返回非零退出码）
+./neo shadow workspace_brief --baseline worker --candidate planner -j
+
+# 提案门禁验证、白盒晋升与一键回滚（遵循 proposed/ 不热加载原则）
+./neo verify-proposal capabilities/proposed/demo.json5 -j
+./neo promote capabilities/proposed/demo.json5 --reason "verified on local bench"
+./neo rollback --name demo
+```
+
+多模型池 `models{}`、Model Driver、节点级 `min_tier` / `escalate_to` / `validate` 与白盒演进详见 [`evolution.md`](evolution.md) 及 [`config/config.json5.example`](../config/config.json5.example)。
+
+---
+
 ## 10. 排错速查
 
 1. **从不调工具** — 检查 `capability_matrix.enabled`；是否设了 `NEO_DISABLE_TOOLS=1`
